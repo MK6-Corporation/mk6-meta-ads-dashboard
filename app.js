@@ -169,6 +169,8 @@ function errText(e) {
   }
 }
 
+const role = () => STANDALONE && STANDALONE.user ? STANDALONE.user.papel : "master";
+const isGestorUser = () => !!STANDALONE && role() === "gestor";
 let STANDALONE = null; // { mcp, db, logout } quando aberto fora do claude.ai (GitHub Pages)
 async function getClaude() {
   if (STANDALONE) return { use: async n => n === "mcp" ? STANDALONE.mcp : n === "db" ? STANDALONE.db : null };
@@ -206,7 +208,7 @@ function makeStandalone(call) {
     delete: async () => { await call("dbDelete", { path }); const n = { ...(docs || {}) }; delete n[path]; docs = n; emit(); } });
   const db = { doc: docRef, collection: c => ({ path: c, doc: id => docRef(c + "/" + (id || rid())),
     onSnapshot: (f, e) => { const s = { c, f, e }; subs.add(s); ensure().then(() => { if (subs.has(s) && docs) f(snapOf(c)); }); return () => subs.delete(s); } }) };
-  return { mcp, db };
+  return { mcp, db, call };
 }
 
 function Login({ apiUrl, onOk }) {
@@ -218,7 +220,7 @@ function Login({ apiUrl, onOk }) {
     try {
       const data = await apiCaller(apiUrl, () => null)("login", { user: user.trim(), pass });
       if (!data || !data.token) throw { message: "Usuário ou senha incorretos." };
-      onOk(data.token);
+      onOk(data.token, data.user || null);
     } catch (e) { setSt({ busy: false, err: String(e && e.message || "Não foi possível entrar.") }); }
   };
   const key = e => { if (e.key === "Enter") go(); };
@@ -505,7 +507,7 @@ function analyzeAccount(a, entry, saldoEntry, saldoInfo, T) {
 }
 
 function Today({ ctx }) {
-  const { gestores, gestorSel, setGestorSel, clientes, accounts, clienteDe, todayBucket, saldoBucket, contas, T, prog, onSaveSaldo, canWrite, goConfig, lastAt } = ctx;
+  const { gestores, gestorSel, setGestorSel, lockGestor, clientes, accounts, clienteDe, todayBucket, saldoBucket, contas, T, prog, onSaveSaldo, canWrite, goConfig, lastAt } = ctx;
   const [only, setOnly] = useState(false);
   const [editing, setEditing] = useState(null);
   const [val, setVal] = useState("");
@@ -537,10 +539,11 @@ function Today({ ctx }) {
     setEditing(null); setVal("");
   };
 
-  const picker = html`<label class="gsel">Gestor
+  const picker = lockGestor ? html`<div class="gsel">Gestor<strong class="gfix">${(gestores.find(g => g.id === gestorSel) || {}).nome || STANDALONE.user.nome || ""}</strong></div>` : html`<label class="gsel">Gestor
     <select id="hoje-gestor" value=${gestorSel} onChange=${e => setGestorSel(e.target.value)}>
       <option value="">Escolha seu nome</option>${gestores.map(g => html`<option key=${g.id} value=${g.id}>${g.nome}</option>`)}</select></label>`;
-  if (!gestores.length) return html`<div class="panel empty" style=${{ marginTop: 22 }}><h3>Cadastre os gestores primeiro</h3><p>Crie os gestores e indique o gestor de cada cliente.</p><button class="btn red" onClick=${goConfig}>Ir para Clientes e contas</button></div>`;
+  if (lockGestor && !gestorSel) return html`<div class="panel empty" style=${{ marginTop: 22 }}><h3>Seu usuário ainda não está ligado a um gestor</h3><p>Peça a um administrador para ligar seu usuário ao seu nome de gestor.</p></div>`;
+  if (!gestores.length) return html`<div class="panel empty" style=${{ marginTop: 22 }}><h3>${lockGestor ? "Você ainda não tem clientes" : "Cadastre os gestores primeiro"}</h3><p>Crie os gestores e indique o gestor de cada cliente.</p><button class="btn red" onClick=${goConfig}>Ir para Clientes e contas</button></div>`;
   if (!gestorSel) return html`<div class="hero">${picker}<h1 style=${{ marginTop: 18 }}>Bom dia! Quem está olhando as contas hoje?</h1><p>Escolha seu nome para ver só os seus clientes. Dica: salve o link desta tela depois de escolher, ele já abre no seu nome.</p></div>`;
 
   return html`<div>
@@ -587,16 +590,107 @@ function Today({ ctx }) {
   </div>`;
 }
 
+/* ---------- Usuários (só no site com login) ---------- */
+const PAPEL = { master: "Chefe geral", admin: "Administrador", gestor: "Gestor" };
+
+function Users({ gestores }) {
+  const [list, setList] = useState(null);
+  const [err, setErr] = useState("");
+  const [form, setForm] = useState({ nome: "", login: "", senha: "", papel: "gestor", gestorId: "" });
+  const [busy, setBusy] = useState(false);
+  const [edit, setEdit] = useState(null); // login em edição
+  const [ed, setEd] = useState({});
+  const [confirm, setConfirm] = useState(null);
+  const [msg, setMsg] = useState("");
+  const call = STANDALONE.call;
+  const load = useCallback(async () => { try { setList(await call("usersList", {})); setErr(""); } catch (e) { setErr(String(e && e.message || e)); } }, []);
+  useEffect(() => { load(); }, [load]);
+  const gName = id => (gestores.find(g => g.id === id) || {}).nome || "";
+  const F = p => setForm(f => ({ ...f, ...p }));
+  const run = async (fn, okMsg) => { if (busy) return false; setBusy(true); setErr(""); setMsg(""); try { await fn(); await load(); if (okMsg) setMsg(okMsg); return true; } catch (e) { setErr(String(e && e.message || e)); return false; } finally { setBusy(false); } };
+  const create = () => run(async () => { await call("userSave", { user: { ...form, novo: true } }); setForm({ nome: "", login: "", senha: "", papel: form.papel, gestorId: "" }); }, "Usuário criado. Passe o login e a senha para a pessoa.");
+  const pickGestorByName = nome => { const g = gestores.find(x => String(x.nome || "").trim().toLowerCase() === nome.trim().toLowerCase()); return g ? g.id : ""; };
+  const valid = form.nome.trim() && /^[a-z0-9._-]{3,40}$/.test(form.login.trim().toLowerCase()) && form.senha.length >= 6 && (form.papel === "admin" || form.gestorId);
+  const users = list ? list.users : [];
+  return html`<div class="cfg" style=${{ paddingTop: 22 }}>
+    <div class="panel"><h2>Novo usuário</h2><p class="sub">Gestores veem só os próprios clientes. Administradores veem tudo, cadastram gestores e BMs e criam usuários.</p>
+      <div class="ufrm">
+        <label>Nome<input id="u-nome" value=${form.nome} onInput=${e => { const v = e.target.value; F({ nome: v, gestorId: form.gestorId || pickGestorByName(v) }); }} placeholder="Ex.: Ana Souza" /></label>
+        <label>Usuário (login)<input id="u-login" value=${form.login} onInput=${e => F({ login: e.target.value.toLowerCase().replace(/\s+/g, "") })} placeholder="ex.: ana" autocomplete="off" /></label>
+        <label>Senha<input id="u-senha" type="text" value=${form.senha} onInput=${e => F({ senha: e.target.value })} placeholder="mínimo 6 caracteres" autocomplete="new-password" /></label>
+        <label>Papel<select id="u-papel" value=${form.papel} onChange=${e => F({ papel: e.target.value })}><option value="gestor">Gestor</option><option value="admin">Administrador</option></select></label>
+        ${form.papel === "gestor" ? html`<label>Gestor ligado<select id="u-gestor" value=${form.gestorId} onChange=${e => F({ gestorId: e.target.value })}><option value="">Escolha o gestor</option>${gestores.map(g => html`<option key=${g.id} value=${g.id}>${g.nome}</option>`)}</select></label>` : null}
+        <button class="btn red" onClick=${create} disabled=${!valid || busy}>${busy ? html`<span class="spin"></span>` : "Criar usuário"}</button>
+      </div>
+      ${form.papel === "gestor" && !gestores.length ? html`<p class="note">Cadastre o gestor primeiro na aba Clientes e contas.</p>` : null}
+      ${err ? html`<p class="lerr" role="alert">${err}</p>` : null}
+      ${msg ? html`<p class="note okm" role="status">${msg}</p>` : null}
+    </div>
+    <div class="panel"><h2>Usuários</h2><p class="sub">Quem é removido ou desativado perde o acesso na hora.</p>
+      ${!list ? html`<p class="note">${err ? "" : html`<span class="spin"></span> Carregando…`}</p>` : html`<div class="scroll"><table class="stack">
+        <thead><tr><th class="tl">Nome</th><th class="tl">Usuário</th><th class="tl">Papel</th><th class="tl">Gestor</th><th class="tl">Situação</th><th></th></tr></thead>
+        <tbody>
+          ${list.master ? html`<tr><td class="tl">Chefe geral</td><td class="tl">${list.master}</td><td class="tl">Chefe geral</td><td class="tl">Todos</td><td class="tl">Ativo</td><td class="tl"><span class="note">Senha no Apps Script</span></td></tr>` : null}
+          ${users.map(u => edit === u.login ? html`<tr key=${u.login}>
+            <td class="tl"><input class="inl" value=${ed.nome} onInput=${e => setEd({ ...ed, nome: e.target.value })} aria-label="Nome" /></td>
+            <td class="tl">${u.login}</td>
+            <td class="tl"><select class="inl" value=${ed.papel} onChange=${e => setEd({ ...ed, papel: e.target.value })} aria-label="Papel"><option value="gestor">Gestor</option><option value="admin">Administrador</option></select></td>
+            <td class="tl">${ed.papel === "gestor" ? html`<select class="inl" value=${ed.gestorId || ""} onChange=${e => setEd({ ...ed, gestorId: e.target.value })} aria-label="Gestor"><option value="">Escolha</option>${gestores.map(g => html`<option key=${g.id} value=${g.id}>${g.nome}</option>`)}</select>` : "Todos"}</td>
+            <td class="tl"><input class="inl" type="text" value=${ed.senha || ""} onInput=${e => setEd({ ...ed, senha: e.target.value })} placeholder="nova senha (opcional)" aria-label="Nova senha" autocomplete="new-password" /></td>
+            <td class="tl"><span class="row"><button class="btn sm red" disabled=${busy || (ed.papel === "gestor" && !ed.gestorId)} onClick=${async () => { if (await run(() => call("userSave", { user: { login: u.login, nome: ed.nome, papel: ed.papel, gestorId: ed.gestorId, senha: ed.senha || undefined, ativo: u.ativo } }), "Usuário atualizado.")) setEdit(null); }}>Salvar</button><button class="btn sm" onClick=${() => setEdit(null)}>Cancelar</button></span></td>
+          </tr>` : html`<tr key=${u.login}>
+            <td class="tl">${u.nome}</td><td class="tl">${u.login}</td><td class="tl">${PAPEL[u.papel] || u.papel}</td>
+            <td class="tl">${u.papel === "gestor" ? gName(u.gestorId) || html`<span class="tag r">gestor removido</span>` : "Todos"}</td>
+            <td class="tl">${u.ativo ? "Ativo" : html`<span class="tag r">Desativado</span>`}</td>
+            <td class="tl">${confirm === u.login ? html`<span class="row"><button class="btn sm red" disabled=${busy} onClick=${async () => { await run(() => call("userDelete", { login: u.login }), "Usuário removido."); setConfirm(null); }}>Remover</button><button class="btn sm" onClick=${() => setConfirm(null)}>Cancelar</button></span>`
+              : html`<span class="row">
+                <button class="btn sm" onClick=${() => { setEdit(u.login); setEd({ nome: u.nome, papel: u.papel, gestorId: u.gestorId || "", senha: "" }); }}>Editar</button>
+                <button class="btn sm" disabled=${busy} onClick=${() => run(() => call("userSave", { user: { login: u.login, nome: u.nome, papel: u.papel, gestorId: u.gestorId, ativo: !u.ativo } }), u.ativo ? "Usuário desativado." : "Usuário reativado.")}>${u.ativo ? "Desativar" : "Reativar"}</button>
+                ${u.login === (STANDALONE.user && STANDALONE.user.login) ? null : html`<button class="x" title="Remover usuário" aria-label=${"Remover " + u.nome} onClick=${() => setConfirm(u.login)}>×</button>`}
+              </span>`}</td>
+          </tr>`)}
+        </tbody></table></div>`}
+      ${list && !users.length ? html`<p class="note">Nenhum usuário criado ainda além do chefe geral.</p>` : null}
+    </div>
+  </div>`;
+}
+
+function PassDialog({ onClose }) {
+  const [a, setA] = useState(""), [n, setN] = useState(""), [n2, setN2] = useState("");
+  const [st, setSt] = useState({ busy: false, err: "", ok: false });
+  const save = async () => {
+    if (n !== n2) { setSt({ busy: false, err: "As duas senhas novas não são iguais.", ok: false }); return; }
+    setSt({ busy: true, err: "", ok: false });
+    try { await STANDALONE.call("changePass", { atual: a, nova: n }); setSt({ busy: false, err: "", ok: true }); }
+    catch (e) { setSt({ busy: false, err: String(e && e.message || e), ok: false }); }
+  };
+  return html`<div class="modal" role="dialog" aria-modal="true" aria-label="Trocar senha" onKeyDown=${e => e.key === "Escape" && onClose()}>
+    <div class="lbox"><div class="lbody">
+      <h1 style=${{ fontSize: 24 }}>Trocar minha senha</h1>
+      ${st.ok ? html`<p class="note okm">Senha trocada. Use a nova no próximo login.</p><button class="btn red" onClick=${onClose}>Fechar</button>` : html`
+        <label>Senha atual<input id="pw-atual" type="password" value=${a} onInput=${e => setA(e.target.value)} autocomplete="current-password" autoFocus /></label>
+        <label>Nova senha<input id="pw-nova" type="password" value=${n} onInput=${e => setN(e.target.value)} autocomplete="new-password" /></label>
+        <label>Repita a nova senha<input id="pw-nova2" type="password" value=${n2} onInput=${e => setN2(e.target.value)} onKeyDown=${e => e.key === "Enter" && save()} autocomplete="new-password" /></label>
+        ${st.err ? html`<p class="lerr" role="alert">${st.err}</p>` : null}
+        <div class="row"><button class="btn red" onClick=${save} disabled=${st.busy || !a || n.length < 6 || !n2}>${st.busy ? html`<span class="spin"></span>` : "Salvar"}</button><button class="btn" onClick=${onClose}>Cancelar</button></div>`}
+    </div></div>
+  </div>`;
+}
+
 /* ---------- App ---------- */
 const hashGestor = () => { const m = /^#gestor-([A-Za-z0-9_-]+)$/.exec(location.hash || ""); return m ? m[1] : ""; };
 
 function App({ boot }) {
   const [mcp, setMcp] = useState(undefined);
   const [db, setDb] = useState(undefined);
-  const [tab, setTab] = useState(["hoje","relatorio","config"].includes(boot.tab) ? boot.tab : "hoje");
+  const gUser = isGestorUser() ? STANDALONE.user : null;
+  const canAdmin = !STANDALONE || !gUser;
+  const tabKeys = gUser ? ["hoje","relatorio"] : STANDALONE ? ["hoje","relatorio","config","usuarios"] : ["hoje","relatorio","config"];
+  const [tab, setTab] = useState(tabKeys.includes(boot.tab) ? boot.tab : "hoje");
   const [preset, setPreset] = useState(PRESETS.some(p => p[0] === boot.preset) ? boot.preset : "last_7d");
-  const [gestorSel, setGestorSelS] = useState(hashGestor() || (typeof boot.gestorSel === "string" ? boot.gestorSel : ""));
-  const [repGestor, setRepGestor] = useState(typeof boot.repGestor === "string" ? boot.repGestor : "");
+  const [gestorSel, setGestorSelS] = useState(gUser ? String(gUser.gestorId || "") : hashGestor() || (typeof boot.gestorSel === "string" ? boot.gestorSel : ""));
+  const [repGestor, setRepGestor] = useState(gUser ? String(gUser.gestorId || "") : typeof boot.repGestor === "string" ? boot.repGestor : "");
+  const [pwOpen, setPwOpen] = useState(false);
   const [clienteSel, setClienteSel] = useState(typeof boot.clienteSel === "string" ? boot.clienteSel : "");
   const [ui, setUiS] = useState({ newGestor: String(boot.newGestor || ""), newCliente: String(boot.newCliente || ""), newClienteGestor: String(boot.newClienteGestor || "") });
   const setUi = p => setUiS(s => ({ ...s, ...p }));
@@ -614,7 +708,7 @@ function App({ boot }) {
   const [T, setT] = useState(todayISO());
 
   const setGestorSel = id => { setGestorSelS(id); try { history.replaceState(null, "", id ? "#gestor-" + id : location.pathname + location.search); } catch (e) {} };
-  useEffect(() => { const f = () => { const g = hashGestor(); if (g) { setGestorSelS(g); setTab("hoje"); } }; addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []);
+  useEffect(() => { const f = () => { const g = hashGestor(); if (g && !isGestorUser()) { setGestorSelS(g); setTab("hoje"); } }; addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []);
   useEffect(() => { const f = () => { if (document.visibilityState === "visible") setT(todayISO()); }; document.addEventListener("visibilitychange", f); return () => document.removeEventListener("visibilitychange", f); }, []);
 
   const snap = useRef(null);
@@ -726,25 +820,29 @@ function App({ boot }) {
   else if (accSt.st === "error") body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3>Não foi possível listar as contas da Meta</h3><p>${errText(accSt.err)}</p><button class="btn red" onClick=${() => loadAccounts(true)}>${accSt.err && accSt.err.code === "approval_required" ? "Permitir acesso à Meta" : "Tentar de novo"}</button></div>`;
   else if (accSt.st !== "ok") body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3><span class="spin"></span> Listando as contas de anúncio…</h3>${STANDALONE ? null : html`<p>Na primeira vez o Claude pede sua permissão para ler o Meta Ads.</p>`}</div>`;
   else if (tab === "config") body = html`<${Config} db=${db} dbSt=${dbSt} accounts=${accounts} gestores=${gestores} clientes=${clientes} contas=${contas} clienteDe=${clienteDe} bmList=${bmList} readOnly=${readOnly} onWrite=${onWrite} ui=${ui} setUi=${setUi} />`;
-  else if (tab === "hoje") body = html`<${Today} ctx=${{ gestores, gestorSel, setGestorSel, clientes, accounts, clienteDe, todayBucket: store[hojeKey] || {}, saldoBucket, contas, T, prog, onSaveSaldo, canWrite, goConfig: () => setTab("config"), lastAt }} />`;
+  else if (tab === "hoje") body = html`<${Today} ctx=${{ gestores, gestorSel, setGestorSel, clientes, accounts, clienteDe, todayBucket: store[hojeKey] || {}, saldoBucket, contas, T, prog, onSaveSaldo, canWrite, goConfig: () => setTab("config"), lastAt, lockGestor: !!gUser }} />`;
+  else if (tab === "usuarios" && STANDALONE && canAdmin) body = html`<${Users} gestores=${gestores} />`;
   else body = html`<div>
       <div class="fil">
         <label>Período<select id="periodo" value=${preset} onChange=${e => setPreset(e.target.value)}>${PRESETS.map(([v, l]) => html`<option key=${v} value=${v}>${l}</option>`)}</select></label>
-        <label>Gestor<select id="sel-gestor" value=${repGestor} onChange=${e => { setRepGestor(e.target.value); setClienteSel(""); }}>
-          <option value="">Todos os gestores</option>${gestores.map(g => html`<option key=${g.id} value=${g.id}>${g.nome}</option>`)}</select></label>
+        ${gUser ? null : html`<label>Gestor<select id="sel-gestor" value=${repGestor} onChange=${e => { setRepGestor(e.target.value); setClienteSel(""); }}>
+          <option value="">Todos os gestores</option>${gestores.map(g => html`<option key=${g.id} value=${g.id}>${g.nome}</option>`)}</select></label>`}
         <label>Cliente<select id="sel-cliente" value=${clienteSel} onChange=${e => setClienteSel(e.target.value)}>
           <option value="">Todos os clientes</option>${repClientes.map(c => html`<option key=${c.id} value=${c.id}>${c.nome}</option>`)}</select></label>
       </div>
       <${Dashboard} ids=${repIds} bucket=${store[preset] || {}} accMap=${accMap} prog=${prog} preset=${preset} clienteNome=${clienteNome} scopeLabel=${cliNome || repGNome || "Todas as contas"} onRefresh=${refresh} loading=${busy} />
     </div>`;
 
-  const tabs = [["hoje","Hoje"],["relatorio","Relatório"],["config","Clientes e contas"]];
+  const tabNames = { hoje: "Hoje", relatorio: "Relatório", config: "Clientes e contas", usuarios: "Usuários" };
+  const tabs = tabKeys.map(k => [k, tabNames[k]]);
   return html`<div>
     <header><div class="wrap">
       <div class="top">
         <div class="brand"><img src="logo-mk6.png" alt="MK6" width="94" height="32" /><small>Meta Ads ao vivo</small></div>
         <div class="sp"></div>
-        ${STANDALONE ? html`<button class="btn" style=${{ background: "transparent", color: "#fff", borderColor: "rgba(255,255,255,.5)" }} onClick=${STANDALONE.logout}>Sair</button>` : null}
+        ${STANDALONE ? html`<span class="who">${STANDALONE.user.nome || STANDALONE.user.login || ""}<small>${PAPEL[role()] || ""}</small></span>` : null}
+        ${STANDALONE && role() !== "master" ? html`<button class="btn ghost" onClick=${() => setPwOpen(true)}>Minha senha</button>` : null}
+        ${STANDALONE ? html`<button class="btn ghost" onClick=${STANDALONE.logout}>Sair</button>` : null}
         <button class="btn pri" onClick=${refresh} disabled=${!mcp || busy}>${busy ? html`<span class="spin"></span> Atualizando` : "Atualizar"}</button>
       </div>
       <div class="tabs" role="tablist">${tabs.map(([k, l]) => html`<button key=${k} class="tab" role="tab" aria-selected=${tab === k} onClick=${() => setTab(k)}>${l}</button>`)}</div>
@@ -754,6 +852,7 @@ function App({ boot }) {
       ${wErr ? html`<div class="bar-st"><span class="pill err">Não foi possível salvar: ${String(wErr.message || wErr.code || "erro")}</span></div>` : null}
       ${body}
     </main>
+    ${pwOpen ? html`<${PassDialog} onClose=${() => setPwOpen(false)} />` : null}
     <footer class="wrap">${STANDALONE ? "Dados ao vivo da API da Meta pelo servidor do painel." : "Dados ao vivo do Meta Ads pelo conector " + SERVER + ", com o seu acesso."} ${lastAt ? "Última busca às " + lastAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) + ". " : ""}Leads são os resultados de cada campanha (formulários, conversas e outros). Contas em outra moeda ficam fora dos totais em R$.</footer>
   </div>`;
 }
@@ -772,7 +871,7 @@ if (window.claude || !/^https:\/\//.test(apiUrl)) {
 } else {
   // Fora do claude.ai: tela de login; o token da sessão fica só na memória desta aba
   let token = null;
-  const enter = t => { token = t; STANDALONE = { ...makeStandalone(apiCaller(apiUrl, () => token)), logout: () => { token = null; STANDALONE = null; location.reload(); } }; start({}); };
+  const enter = (t, user) => { token = t; STANDALONE = { ...makeStandalone(apiCaller(apiUrl, () => token)), user: user || { papel: "master", nome: "" }, logout: () => { token = null; STANDALONE = null; location.reload(); } }; start({}); };
   root.render(html`<${Login} apiUrl=${apiUrl} onOk=${enter} />`);
 }
 })();

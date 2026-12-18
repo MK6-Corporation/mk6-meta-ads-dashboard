@@ -8,8 +8,8 @@
  * Propriedades do script (Configurações do projeto → Propriedades do script):
  *   META_TOKEN    token de acesso da Meta com a permissão ads_read (obrigatório).
  *                 Pode ser o token do seu perfil (vê todas as contas que você vê) ou de um usuário do sistema.
- *   APP_USER      usuário do painel (obrigatório)
- *   APP_PASS      senha do painel (obrigatório)
+ *   APP_USER      usuário do chefe geral (obrigatório); ele cria os outros usuários no painel
+ *   APP_PASS      senha do chefe geral (obrigatório)
  *   GRAPH_VERSION versão da API, padrão v27.0 (opcional)
  *   SESSION_HOURS duração da sessão em horas, padrão 12 (opcional)
  */
@@ -26,12 +26,19 @@ function doPost(e) {
   catch (x) { return json_({ error: 'Requisição inválida.', code: 'bad_request' }); }
   try {
     if (req.action === 'login') return json_(login_(req.user, req.pass));
-    if (!checkToken_(req.token)) return json_({ error: 'Sua sessão expirou. Entre de novo.', code: 'unauthorized' });
+    const me = session_(req.token);
+    if (!me) return json_({ error: 'Sua sessão expirou. Entre de novo.', code: 'unauthorized' });
+    const admin = me.papel === 'master' || me.papel === 'admin';
     switch (req.action) {
-      case 'tool': return json_({ data: tool_(String(req.tool || ''), req.input || {}, !!req.fresh) });
-      case 'dbList': return json_({ data: dbList_() });
-      case 'dbSet': dbSet_(req.path, req.data); return json_({ data: true });
-      case 'dbDelete': dbDelete_(req.path); return json_({ data: true });
+      case 'me': return json_({ data: publicUser_(me) });
+      case 'tool': return json_({ data: admin ? tool_(String(req.tool || ''), req.input || {}, !!req.fresh) : gestorTool_(me, String(req.tool || ''), req.input || {}, !!req.fresh) });
+      case 'dbList': return json_({ data: admin ? dbList_() : gestorDb_(me) });
+      case 'dbSet': if (admin) dbSet_(req.path, req.data); else gestorSaldo_(me, req.path, req.data); return json_({ data: true });
+      case 'dbDelete': need_(admin); dbDelete_(req.path); return json_({ data: true });
+      case 'usersList': need_(admin); return json_({ data: usersList_() });
+      case 'userSave': need_(admin); return json_({ data: userSave_(me, req.user || {}) });
+      case 'userDelete': need_(admin); userDelete_(me, req.login); return json_({ data: true });
+      case 'changePass': changePass_(me, req.atual, req.nova); return json_({ data: true });
     }
     return json_({ error: 'Ação desconhecida.', code: 'bad_request' });
   } catch (err) {
@@ -39,7 +46,15 @@ function doPost(e) {
   }
 }
 
-/* ---------- Login ---------- */
+function fail_(msg, code) { const e = new Error(msg); e.code = code || 'bad_request'; throw e; }
+function need_(ok) { if (!ok) fail_('Seu usuário não tem permissão para isso.', 'blocked_by_policy'); }
+
+/* ---------- Login e usuários ----------
+ * Chefe geral: APP_USER / APP_PASS nas Propriedades do script (papel "master").
+ * Demais usuários: criados no painel, guardados como "user:<login>" com a senha em hash.
+ *   papel "admin"  vê e cadastra tudo, cria usuários
+ *   papel "gestor" vê só os clientes do gestor ligado a ele
+ */
 function secret_() {
   let s = PROPS.getProperty('SESSION_SECRET');
   if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); PROPS.setProperty('SESSION_SECRET', s); }
@@ -48,24 +63,137 @@ function secret_() {
 function sign_(text) {
   return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(text, secret_())).replace(/=+$/, '');
 }
+function hash_(pass, salt) {
+  let h = salt + ':' + pass;
+  for (let i = 0; i < 300; i++) h = Utilities.base64Encode(Utilities.computeHmacSha256Signature(h, salt + secret_()));
+  return h;
+}
+function cleanLogin_(l) { return String(l || '').trim().toLowerCase(); }
+function getUser_(login) {
+  const t = PROPS.getProperty('user:' + cleanLogin_(login));
+  if (!t) return null;
+  try { return JSON.parse(t); } catch (x) { return null; }
+}
+function publicUser_(u) { return { login: u.login, nome: u.nome || u.login, papel: u.papel, gestorId: u.gestorId || null }; }
+
 function login_(user, pass) {
   const U = PROPS.getProperty('APP_USER'), P = PROPS.getProperty('APP_PASS');
-  if (!U || !P) return { error: 'O login do painel ainda não foi configurado no servidor.', code: 'unauthorized' };
+  const login = cleanLogin_(user);
   const cache = CacheService.getScriptCache();
-  const fails = Number(cache.get('login_fails') || 0);
-  if (fails >= 10) return { error: 'Muitas tentativas erradas. Espere 10 minutos.', code: 'unauthorized' };
-  if (String(user || '') !== U || String(pass || '') !== P) {
-    cache.put('login_fails', String(fails + 1), 600);
+  const fk = 'fails:' + login.slice(0, 60);
+  const fails = Number(cache.get(fk) || 0);
+  if (fails >= 8) return { error: 'Muitas tentativas erradas com este usuário. Espere 10 minutos.', code: 'unauthorized' };
+  let me = null;
+  if (U && P && login === cleanLogin_(U) && String(pass || '') === P) me = { login: login, nome: 'Chefe geral', papel: 'master' };
+  else {
+    const u = getUser_(login);
+    if (u && u.ativo !== false && hash_(String(pass || ''), u.salt) === u.hash) me = u;
+  }
+  if (!me) {
+    cache.put(fk, String(fails + 1), 600);
     Utilities.sleep(800);
     return { error: 'Usuário ou senha incorretos.', code: 'unauthorized' };
   }
+  cache.remove(fk);
   const hours = Number(PROPS.getProperty('SESSION_HOURS') || 12);
-  const exp = String(Date.now() + hours * 3600e3);
-  return { data: { token: exp + '.' + sign_(exp) } };
+  const payload = Utilities.base64EncodeWebSafe(JSON.stringify({ l: me.login, p: me.papel, x: Date.now() + hours * 3600e3 }), Utilities.Charset.UTF_8).replace(/=+$/, '');
+  return { data: { token: payload + '.' + sign_(payload), user: publicUser_(me) } };
 }
-function checkToken_(token) {
+
+/** Confere o token e relê o usuário: quem foi removido, desativado ou mudou de papel perde o acesso na hora. */
+function session_(token) {
   const p = String(token || '').split('.');
-  return p.length === 2 && /^\d+$/.test(p[0]) && Number(p[0]) > Date.now() && sign_(p[0]) === p[1];
+  if (p.length !== 2 || sign_(p[0]) !== p[1]) return null;
+  let d; try { d = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(p[0] + '==='.slice((p[0].length + 3) % 4))).getDataAsString()); } catch (x) { return null; }
+  if (!d || !(Number(d.x) > Date.now())) return null;
+  if (d.p === 'master') {
+    const U = PROPS.getProperty('APP_USER');
+    return U && cleanLogin_(U) === d.l ? { login: d.l, nome: 'Chefe geral', papel: 'master' } : null;
+  }
+  const u = getUser_(d.l);
+  if (!u || u.ativo === false || u.papel !== d.p) return null;
+  return u;
+}
+
+function usersList_() {
+  const all = PROPS.getProperties(), out = [];
+  Object.keys(all).forEach(k => { if (k.indexOf('user:') === 0) { try { const u = JSON.parse(all[k]); out.push({ login: u.login, nome: u.nome, papel: u.papel, gestorId: u.gestorId || null, ativo: u.ativo !== false, criadoEm: u.criadoEm || null }); } catch (x) {} } });
+  const U = PROPS.getProperty('APP_USER');
+  return { master: U ? cleanLogin_(U) : null, users: out.sort((a, b) => String(a.nome).localeCompare(String(b.nome))) };
+}
+function userSave_(me, u) {
+  const login = cleanLogin_(u.login);
+  if (!/^[a-z0-9._-]{3,40}$/.test(login)) fail_('Usuário inválido: use de 3 a 40 letras minúsculas, números, ponto, hífen ou sublinhado.');
+  if (login === cleanLogin_(PROPS.getProperty('APP_USER'))) fail_('Este usuário é o do chefe geral.');
+  const papel = u.papel === 'admin' ? 'admin' : 'gestor';
+  const gestorId = papel === 'gestor' ? String(u.gestorId || '') : null;
+  if (papel === 'gestor' && !PROPS.getProperty('db:gestores/' + gestorId)) fail_('Escolha o gestor deste usuário.');
+  const cur = getUser_(login);
+  if (u.novo && cur) fail_('Já existe um usuário com este login.');
+  if (!cur && !u.senha) fail_('Defina uma senha.');
+  if (u.senha && String(u.senha).length < 6) fail_('A senha precisa ter pelo menos 6 caracteres.');
+  const rec = cur || { login: login, criadoEm: Date.now(), criadoPor: me.login };
+  rec.nome = String(u.nome || rec.nome || login).trim().slice(0, 80);
+  rec.papel = papel; rec.gestorId = gestorId; rec.ativo = u.ativo !== false;
+  if (u.senha) { rec.salt = Utilities.getUuid(); rec.hash = hash_(String(u.senha), rec.salt); }
+  const lock = LockService.getScriptLock(); lock.waitLock(10000);
+  try { PROPS.setProperty('user:' + login, JSON.stringify(rec)); } finally { lock.releaseLock(); }
+  return publicUser_(rec);
+}
+function userDelete_(me, login) {
+  login = cleanLogin_(login);
+  if (login === me.login) fail_('Você não pode remover o seu próprio usuário.');
+  PROPS.deleteProperty('user:' + login);
+}
+function changePass_(me, atual, nova) {
+  if (me.papel === 'master') fail_('A senha do chefe geral é trocada no Apps Script (APP_PASS).');
+  if (hash_(String(atual || ''), me.salt) !== me.hash) fail_('A senha atual não confere.');
+  if (String(nova || '').length < 6) fail_('A nova senha precisa ter pelo menos 6 caracteres.');
+  me.salt = Utilities.getUuid(); me.hash = hash_(String(nova), me.salt);
+  PROPS.setProperty('user:' + me.login, JSON.stringify(me));
+}
+
+/* ---------- O que um gestor pode ver ---------- */
+function gestorScope_(me) {
+  const db = dbList_();
+  const clientes = {};
+  Object.keys(db).forEach(k => { if (k.indexOf('clientes/') === 0 && db[k] && db[k].gestorId === me.gestorId) clientes[k.slice(9)] = db[k]; });
+  const byBm = {};
+  Object.keys(db).forEach(k => { if (k.indexOf('clientes/') === 0 && db[k] && db[k].bmId && !byBm[db[k].bmId]) byBm[db[k].bmId] = k.slice(9); });
+  const allowed = {};
+  accounts_(false).ad_accounts.forEach(a => {
+    const o = db['contas/' + a.ad_account_id];
+    const cid = o && typeof o.clienteId === 'string' ? o.clienteId : byBm[a.business_id];
+    if (cid && clientes[cid]) allowed[a.ad_account_id] = true;
+  });
+  return { db: db, clientes: clientes, allowed: allowed };
+}
+function gestorDb_(me) {
+  const sc = gestorScope_(me), out = {};
+  const g = sc.db['gestores/' + me.gestorId]; if (g) out['gestores/' + me.gestorId] = g;
+  Object.keys(sc.clientes).forEach(id => { out['clientes/' + id] = sc.clientes[id]; });
+  Object.keys(sc.allowed).forEach(id => { if (sc.db['contas/' + id]) out['contas/' + id] = sc.db['contas/' + id]; });
+  return out;
+}
+function gestorTool_(me, name, input, fresh) {
+  if (name === 'ads_get_ad_accounts') {
+    const r = accounts_(fresh), sc = gestorScope_(me);
+    return { ad_accounts: r.ad_accounts.filter(a => sc.allowed[a.ad_account_id]), next_cursor: null, token_expires_at: r.token_expires_at };
+  }
+  if (name === 'ads_get_ad_entities') {
+    if (!gestorScope_(me).allowed[String(input.ad_account_id || '')]) fail_('Esta conta não é de um cliente seu.', 'blocked_by_policy');
+    return insights_(input, fresh);
+  }
+  fail_('Consulta não suportada.');
+}
+/** Gestor só grava o saldo das contas dele; o resto do registro fica como está. */
+function gestorSaldo_(me, path, data) {
+  const p = validPath_(path).split('/');
+  if (p[0] !== 'contas' || !gestorScope_(me).allowed[p[1]]) fail_('Seu usuário só pode atualizar o saldo das suas contas.', 'blocked_by_policy');
+  const cur = JSON.parse(PROPS.getProperty('db:' + path) || '{}');
+  if (data && data.saldo && typeof data.saldo === 'object') cur.saldo = data.saldo;
+  if (!cur.nome && data && data.nome) cur.nome = String(data.nome).slice(0, 120);
+  dbSet_(path, cur);
 }
 
 /* ---------- Cadastro (gestores, clientes, contas) ---------- */

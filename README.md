@@ -48,9 +48,25 @@ Esse endereço pode ficar público: sem usuário e senha ele não entrega nada.
 ### 4. GitHub Pages
 **Settings → Pages → Deploy from a branch → main → / (root) → Save.**
 
+## Usuários e papéis
+| Papel | Quem é | O que vê e faz |
+|---|---|---|
+| **Chefe geral** | `APP_USER` / `APP_PASS` das Propriedades do script | Tudo. Cria, edita e remove usuários. |
+| **Administrador** | criado na aba **Usuários** | Tudo: todas as contas, clientes, gestores e usuários. |
+| **Gestor** | criado na aba **Usuários**, ligado a um gestor cadastrado | Só as abas Hoje e Relatório, só com os clientes dele. Pode informar saldo. |
+
+Passo a passo:
+1. Entre como chefe geral. Em **Clientes e contas**, cadastre os gestores e vincule as BMs de cada um.
+2. Na aba **Usuários**, crie o login de cada gestor (papel *Gestor*, escolha o gestor) e dos outros administradores.
+3. Passe o login e a senha para a pessoa. Ela troca a senha em **Minha senha**.
+
+O filtro por gestor é feito no servidor: um gestor não consegue ler contas de outro, nem pelo navegador.
+Usuário desativado ou removido perde o acesso na próxima ação. As senhas ficam guardadas com hash nas Propriedades do script (`user:<login>`).
+**Não apague `SESSION_SECRET`:** as senhas dependem dele; sem ele, todos os usuários precisam ser recriados.
+
 ## Segurança
-- A sessão dura 12 horas e fica só na memória da aba (fechou, entra de novo). O servidor bloqueia por 10 minutos depois de 10 senhas erradas.
-- Para trocar a senha, mude `APP_PASS` nas Propriedades do script. Não é preciso mexer no código.
+- A sessão dura 12 horas e fica só na memória da aba (fechou, entra de novo). O servidor bloqueia o login por 10 minutos depois de 8 senhas erradas.
+- Para trocar a senha do chefe geral, mude `APP_PASS` nas Propriedades do script. Não é preciso mexer no código.
 - Use uma senha forte: qualquer pessoa com o link do site vê a tela de login.
 
 ## Como os números são calculados

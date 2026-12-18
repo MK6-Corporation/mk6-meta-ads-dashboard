@@ -64,7 +64,7 @@ th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:right;whit
 th{font-size:13px;color:var(--mute);font-weight:600;position:sticky;top:0;background:var(--card)}
 th:first-child,td:first-child{text-align:left}
 tfoot td{font-weight:700;border-bottom:0}
-td.tl{text-align:left;white-space:normal}
+td.tl,th.tl{text-align:left;white-space:normal}
 .empty{padding:36px 16px;text-align:center;color:var(--mute)}
 .empty h3{color:var(--ink);margin:0 0 6px;font-size:20px}
 .fil{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin:18px 0 4px}
@@ -124,6 +124,13 @@ svg .recharts-cartesian-axis-tick-value{fill:var(--mute)}.recharts-cartesian-gri
 .lbody label{display:grid;gap:6px;font-size:13px;font-weight:600;color:var(--mute)}
 .lbody input{height:48px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 12px;font-size:16px;color:var(--ink)}
 .lbody .btn{height:48px;justify-content:center;font-size:16px}.lerr{margin:0;color:var(--redd);font-weight:600;font-size:14px}
+.who{color:#fff;font-weight:700;font-size:14px;display:grid;text-align:right;line-height:1.2}.who small{font-weight:500;opacity:.85;font-size:12px}
+.btn.ghost{background:transparent;color:#fff;border-color:rgba(255,255,255,.5)}
+.gfix{display:block;font:800 22px Archivo,Inter,sans-serif;color:var(--ink);margin-top:2px}
+.ufrm{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;align-items:end}
+.ufrm label{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:600}.ufrm input,.ufrm select{min-width:0!important;width:100%}
+.okm{color:var(--ok);font-weight:600}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:16px;z-index:50}
 footer{padding:28px 0 40px;font-size:13px;color:var(--mute)}
 .boot{padding:60px 20px;text-align:center;color:var(--mute)}
 @media(max-width:600px){.wrap{padding:0 14px}.chart{height:250px}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
