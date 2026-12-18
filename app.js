@@ -268,12 +268,14 @@ function Kpis({ t, n, p }) {
   return html`<div class="kpis">${items.map(([l, v, s, hl, k, dir]) => html`<div class=${"kpi" + (hl ? " hl" : "")} key=${l}><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div>${dl(k, dir)}</div>`)}</div>`;
 }
 
+/** Nome de arquivo sem acentos nem símbolos (alguns navegadores trocam nomes acentuados por "download"). */
+const nomeArquivo = n => String(n).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9 ._-]+/g, "_").replace(/\s+/g, " ").trim().slice(0, 120) || "relatorio";
 /* ---------- Exportar planilha (CSV que abre no Excel e no Google Sheets) ---------- */
 function downloadCSV(nome, cab, linhas) {
   const cel = v => { if (typeof v === "number") return isFinite(v) ? v.toLocaleString("pt-BR", { maximumFractionDigits: 2, useGrouping: false }) : ""; const t = String(v == null ? "" : v); return /[;"\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
   const txt = "\ufeff" + [cab, ...linhas].map(l => l.map(cel).join(";")).join("\r\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([txt], { type: "text/csv;charset=utf-8" }));
-  a.download = nome.replace(/[\\/:*?"<>|]+/g, "_") + ".csv"; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  a.download = nomeArquivo(nome) + ".csv"; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
 const CsvBtn = ({ onClick }) => html`<button class="btn sm" onClick=${onClick} title="Baixar planilha (abre no Excel e no Google Sheets)">Exportar planilha</button>`;
 
@@ -647,7 +649,7 @@ function Today({ ctx }) {
             ${z.saldoMeta ? null : ed ? html`<div class="row"><input id=${"saldo-" + z.acc.id} inputmode="decimal" placeholder="Saldo atual em R$" value=${val} onInput=${e => setVal(e.target.value)} onKeyDown=${e => e.key === "Enter" && saveSaldo(z.acc)} aria-label="Saldo atual da conta" /><button class="btn sm red" onClick=${() => saveSaldo(z.acc)}>Salvar</button><button class="btn sm" onClick=${() => setEditing(null)}>Cancelar</button></div>`
               : html`<button class="btn sm" disabled=${!canWrite || !z.acc.usable} onClick=${() => { setEditing(z.acc.id); setVal(""); }}>${s ? "Atualizar saldo" : "Informar saldo"}</button>`}
           </div>`; })}</div>` : html`<p class="note">Nenhuma conta de anúncio vinculada a este cliente.</p>`}
-        <div class="ccf"><button class="btn sm" onClick=${() => openDetail(x.c.id)}>Detalhes, campanhas e anotações</button></div>
+        <div class="ccf"><button class="btn sm" onClick=${() => openDetail(x.c.id)}>Detalhes, relatório PDF e anotações</button></div>
       </article>`; })}</div>
     ${cards.length ? html`<p class="note" style=${{ marginTop: 14 }}>"Zerou" vem do saldo lido na Meta (quando ela informa), de pagamento pendente, conta desativada, conta que parou de veicular ou do saldo que você informou menos o que já foi gasto desde então.</p>` : null}
   </div>`;
@@ -686,6 +688,8 @@ function GestorRank({ ids, bucket, prevBucket, accMap, clientes, clienteDe, gest
 }
 
 /* ---------- Relatório do cliente (PDF e link) ---------- */
+const LOGO_DATA = "data:image/png;base64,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"; // logo embutida: o PDF não pode usar imagem de outro endereço
+
 function ReportSheet({ data, fixed }) {
   const daily = (data.daily || []).map(d => { const c = div(d.clicks, d.impr); return { ...d, label: dLabel(d.date), ctr: c == null ? null : c * 100, cpl: div(d.spend, d.res) }; });
   const t = daily.reduce((s, d) => ({ spend: s.spend + d.spend, impr: s.impr + d.impr, clicks: s.clicks + d.clicks, res: s.res + d.res }), { spend: 0, impr: 0, clicks: 0, res: 0 });
@@ -701,7 +705,7 @@ function ReportSheet({ data, fixed }) {
       <${Line} yAxisId="r" type="monotone" dataKey="res" name="Resultados" stroke="#3d6bf0" strokeWidth=${2.5} dot=${false} isAnimationActive=${!fixed} />
     </${LineChart}>`;
   return html`<div class="rsheet">
-    <div class="rhead"><img src="logo-mk6.png" alt="MK6" width="94" height="32" /><div><div class="rk">Relatório de resultados</div><div class="rp">${data.periodo || ""}</div></div></div>
+    <div class="rhead"><img src=${LOGO_DATA} alt="MK6" width="94" height="32" /><div><div class="rk">Relatório de resultados</div><div class="rp">${data.periodo || ""}</div></div></div>
     <h1 class="rt">${data.cliente || "Cliente"}</h1>
     <div class="rkpis">${kp.map(([l, v]) => html`<div key=${l}><div class="l">${l}</div><div class="v">${v}</div></div>`)}</div>
     ${data.metas && (num(data.metas.leadsMes) > 0 || num(data.metas.cplMax) > 0) ? html`<p class="rmeta">Metas combinadas: ${num(data.metas.leadsMes) > 0 ? int(num(data.metas.leadsMes)) + " resultados por mês" : ""}${num(data.metas.leadsMes) > 0 && num(data.metas.cplMax) > 0 ? " · " : ""}${num(data.metas.cplMax) > 0 ? "custo por resultado até " + m(num(data.metas.cplMax)) : ""}</p>` : null}
@@ -713,27 +717,65 @@ function ReportSheet({ data, fixed }) {
     <p class="rfoot">Gerado em ${new Date(data.geradoEm || Date.now()).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })} · MK6 · Dados da Meta Ads. Resultados = leads de formulário e conversas iniciadas.</p>
   </div>`;
 }
-function PrintLayer({ data, onDone }) {
-  useEffect(() => {
-    document.body.classList.add("printing");
-    const end = () => { document.body.classList.remove("printing"); onDone(); };
-    addEventListener("afterprint", end, { once: true });
-    const t = setTimeout(() => window.print(), 350);
-    return () => { clearTimeout(t); removeEventListener("afterprint", end); document.body.classList.remove("printing"); };
-  }, []);
-  return ReactDOM.createPortal(html`<div class="rprint"><${ReportSheet} data=${data} fixed=${true} /></div>`, document.body);
+const loadScript = src => new Promise((res, rej) => {
+  if ([...document.scripts].some(x => x.src === src && x.dataset.ok)) return res();
+  const el = document.createElement("script"); el.src = src; el.onload = () => { el.dataset.ok = "1"; res(); }; el.onerror = () => rej(new Error("Não consegui carregar o gerador de PDF."));
+  document.head.appendChild(el);
+});
+/** Gera um PDF A4 a partir do relatório, quebrando as páginas entre linhas e seções. */
+async function makePdf(el, nome) {
+  await loadScript("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js");
+  await loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+  const scale = 2;
+  const canvas = await window.html2canvas(el, { scale, backgroundColor: "#ffffff", logging: false, useCORS: true });
+  const top0 = el.getBoundingClientRect().top;
+  const cuts = [...el.querySelectorAll("tr, h2, .rkpis, .rchart, .rmeta, .rfoot, .rt")].map(x => Math.round((x.getBoundingClientRect().top - top0) * scale)).sort((a, b) => a - b);
+  const pdf = new window.jspdf.jsPDF({ unit: "mm", format: "a4" });
+  const W = 190, pxmm = canvas.width / W, pageH = Math.floor(277 * pxmm);
+  let y = 0, first = true;
+  if (canvas.height <= pageH * 1.2) { // um pouco maior que uma página: reduz para caber em uma só
+    const h = Math.min(277, canvas.height / pxmm), w = W * h / (canvas.height / pxmm);
+    pdf.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", 10 + (W - w) / 2, 10, w, h); y = canvas.height;
+  }
+  while (y < canvas.height - 2) {
+    let end = Math.min(canvas.height, y + pageH);
+    if (end < canvas.height) { const c = cuts.filter(v => v > y + pageH * 0.5 && v <= end).pop(); if (c) end = c; }
+    const part = document.createElement("canvas"); part.width = canvas.width; part.height = end - y;
+    const g = part.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, part.width, part.height); g.drawImage(canvas, 0, -y);
+    if (!first) pdf.addPage(); first = false;
+    pdf.addImage(part.toDataURL("image/jpeg", 0.92), "JPEG", 10, 10, W, part.height / pxmm);
+    y = end;
+  }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(pdf.output("blob"));
+  a.download = nomeArquivo(nome) + ".pdf"; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+}
+function PdfLayer({ data, onDone }) {
+  const ref = useRef(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { let live = true;
+    const t = setTimeout(async () => {
+      try { await makePdf(ref.current.firstChild, "Relatório " + (data.cliente || "MK6") + " - " + (data.periodo || "")); if (live) onDone(); }
+      catch (e) { if (live) setErr(String(e && e.message || e)); }
+    }, 700);
+    return () => { live = false; clearTimeout(t); }; }, []);
+  return ReactDOM.createPortal(html`<div>
+    <div class="toast" role="status">${err ? html`Não foi possível gerar o PDF: ${err} <button class="btn sm" onClick=${() => { onDone(); setTimeout(() => window.print(), 100); }}>Imprimir / salvar pela impressão</button> <button class="btn sm" onClick=${onDone}>Fechar</button>` : html`<span class="spin"></span> Gerando o PDF…`}</div>
+    <div class="rpdf" ref=${ref}><${ReportSheet} data=${data} fixed=${true} /></div>
+  </div>`, document.body);
 }
 /** Página aberta pelo cliente com o link de relatório (sem login). */
 function PublicReport({ apiUrl, r }) {
   const [preset, setPreset] = useState("last_7d");
   const [st, setSt] = useState({ busy: true });
+  const [pdf, setPdf] = useState(false);
   useEffect(() => { let live = true; setSt(s => ({ ...s, busy: true, err: "" }));
     apiCaller(apiUrl, () => null)("publicReport", { r, preset }).then(d => live && setSt({ data: d }), e => live && setSt({ err: errText(e) }));
     return () => { live = false; }; }, [preset]);
   const data = st.data && { ...st.data, periodo: (RANGES.find(x => x[0] === preset) || [, ""])[1] };
   return html`<div class="pub">
     <div class="pubbar noprint"><label>Período <select value=${preset} onChange=${e => setPreset(e.target.value)}>${RANGES.map(([v, l]) => html`<option key=${v} value=${v}>${l}</option>`)}</select></label>
-      <button class="btn red" disabled=${!data} onClick=${() => window.print()}>Salvar em PDF</button></div>
+      <button class="btn red" disabled=${!data || pdf} onClick=${() => setPdf(true)}>Baixar PDF</button></div>
+    ${pdf && data ? html`<${PdfLayer} data=${data} onDone=${() => setPdf(false)} />` : null}
     ${st.err ? html`<div class="panel empty"><h3>Não foi possível abrir o relatório</h3><p>${st.err}</p></div>` : !data ? html`<div class="panel empty"><h3><span class="spin"></span> Carregando o relatório…</h3></div>`
       : html`<${ReportSheet} data=${data} />`}
   </div>`;
@@ -816,7 +858,7 @@ function ClientDetail({ cliente, ctx, onClose }) {
           ${P.errs.length ? html`<p class="lerr">${P.errs[0]}</p>` : null}
           <${Kpis} t=${agg.tot} n=${agg.daily.length} />
           <div class="row" style=${{ margin: "4px 0 14px" }}>
-            <button class="btn red" onClick=${pdf}>Gerar relatório em PDF</button>
+            <button class="btn red" onClick=${pdf}>Baixar relatório em PDF</button>
             ${STANDALONE ? html`<button class="btn" onClick=${() => getLink(false)} disabled=${link.busy}>Link de relatório para o cliente</button>` : null}
           </div>
           ${link.url ? html`<div class="linkbox"><input readonly value=${link.url} onFocus=${e => e.target.select()} aria-label="Link do relatório" />
@@ -907,6 +949,27 @@ function Equipe({ gestores, checks, T, db, canWrite, onWrite }) {
   const upd = (g, campo, v) => { const val = v.trim(); if (!canWrite || val === (g[campo] || "")) return; onWrite(db.doc("gestores/" + g.id).update({ [campo]: val })); };
   const info = cfg && cfg._info || {};
   const ativos = info.gatilhos || [];
+  const [wa, setWa] = useState({});
+  const waRef = useRef(null);
+  const salvarAntes = async () => { await STANDALONE.call("alertCfgSet", { cfg, evoKey: key || null }).then(d => { setKey(""); setCfg(c => ({ ...c, _info: d })); }); };
+  const waStatus = async () => { try { const d = await STANDALONE.call("evoStatus", {}); setWa(w => ({ ...w, state: d.state, err: "" })); return d.state; } catch (e) { setWa({ err: errText(e) }); return null; } };
+  const waConnect = async () => {
+    setWa({ busy: true });
+    try { await salvarAntes(); const d = await STANDALONE.call("evoConnect", {}); setWa({ state: d.state, qr: d.qr, pairing: d.pairing, at: Date.now() }); }
+    catch (e) { setWa({ err: errText(e) }); }
+  };
+  useEffect(() => { if (STANDALONE && cfg && cfg.evoUrl && cfg.evoInstance && info.temChave && wa.state === undefined && !wa.busy && !wa.err) waStatus(); }, [cfg && cfg.evoUrl, info.temChave]);
+  useEffect(() => { // Enquanto o QR Code está na tela: confere a conexão a cada 4 s e troca o QR a cada 35 s
+    if (wa.state !== "qrcode") return;
+    const t = setInterval(async () => {
+      let st = null; try { st = (await STANDALONE.call("evoStatus", {})).state; } catch (e) {}
+      if (st === "open") { setWa({ state: "open", ok: "WhatsApp conectado!" }); return; }
+      if (Date.now() - (waRef.current || 0) > 35000) { waRef.current = Date.now(); try { const d = await STANDALONE.call("evoConnect", {}); if (d.qr) setWa(w => ({ ...w, qr: d.qr, pairing: d.pairing, state: d.state })); } catch (e) {} }
+    }, 4000);
+    waRef.current = Date.now();
+    return () => clearInterval(t);
+  }, [wa.state]);
+  const waLabel = { open: "Conectado", close: "Desconectado", connecting: "Aguardando leitura do QR Code", qrcode: "Aguardando leitura do QR Code", inexistente: "Instância ainda não criada" }[wa.state] || (wa.state ? wa.state : "—");
   return html`<div class="cfg" style=${{ paddingTop: 22 }}>
     <div class="panel"><h2>Conferência das contas</h2><p class="sub">Quem marcou "contas conferidas" na aba Hoje, nos últimos 7 dias.</p>
       ${gestores.length ? html`<div class="scroll"><table class="stack"><thead><tr><th>Gestor</th><th>Hoje</th>${dias.map(d => html`<th key=${d}>${dLabel(d)}</th>`)}</tr></thead>
@@ -930,6 +993,20 @@ function Equipe({ gestores, checks, T, db, canWrite, onWrite }) {
         <label>Endereço do servidor<input placeholder="https://evolution.seudominio.com" value=${cfg.evoUrl || ""} onInput=${e => setCfg({ ...cfg, evoUrl: e.target.value })} /></label>
         <label>Nome da instância<input placeholder="Ex.: mk6" value=${cfg.evoInstance || ""} onInput=${e => setCfg({ ...cfg, evoInstance: e.target.value })} /></label>
         <label>Chave da API (apikey)<input type="password" autocomplete="off" placeholder=${info.temChave ? "•••••• já salva (digite para trocar)" : "cole a apikey"} value=${key} onInput=${e => setKey(e.target.value)} /></label>
+      </div>
+      <div class="wa">
+        <div class="wah"><div><b>WhatsApp da MK6</b> · <span class=${"st " + (wa.state === "open" ? "ok" : wa.state ? "warn" : "")}>${waLabel}</span></div>
+          <div class="row">
+            ${wa.state !== "open" ? html`<button class="btn red" disabled=${wa.busy || !cfg.evoUrl || !cfg.evoInstance || !(info.temChave || key)} onClick=${waConnect}>${wa.busy ? html`<span class="spin"></span> Gerando…` : wa.qr ? "Gerar novo QR Code" : "Conectar WhatsApp (QR Code)"}</button>` : null}
+            <button class="btn sm" disabled=${wa.busy} onClick=${waStatus}>Verificar conexão</button>
+            ${wa.state === "open" ? html`<button class="btn sm" disabled=${wa.busy} onClick=${() => act("evoLogout", {}, d => setWa({ state: d.state }))}>Desconectar</button>` : null}
+          </div></div>
+        ${wa.err ? html`<p class="lerr">${wa.err}</p>` : null}
+        ${wa.ok ? html`<p class="note okm">${wa.ok}</p>` : null}
+        ${wa.state === "qrcode" && wa.qr ? html`<div class="qr"><img src=${wa.qr} alt="QR Code para conectar o WhatsApp" width="260" height="260" />
+          <ol><li>No celular da MK6, abra o WhatsApp.</li><li>Toque em <b>⋮</b> (Android) ou <b>Configurações</b> (iPhone) → <b>Aparelhos conectados</b> → <b>Conectar um aparelho</b>.</li><li>Aponte a câmera para este QR Code.</li>
+          ${wa.pairing ? html`<li>Ou use o código de pareamento: <b>${wa.pairing}</b></li>` : null}<li>O QR Code se renova sozinho; esta tela avisa quando conectar.</li></ol></div>` : null}
+        ${!cfg.evoUrl || !cfg.evoInstance ? html`<p class="note">Preencha o endereço, a instância (qualquer nome, ex.: mk6) e a chave global da Evolution. Se a instância ainda não existir, o painel cria.</p>` : null}
       </div>
       <h3>Quem mais recebe</h3>
       <div class="ufrm">
@@ -1199,6 +1276,13 @@ function App({ boot }) {
   const cliNome = (clientes.find(c => c.id === clienteSel) || {}).nome || "";
   const onCheck = gid => onWrite(db.doc("checks/" + gid + "_" + T).set({ gestorId: gid, dia: T, em: Date.now(), autor: STANDALONE && STANDALONE.user ? STANDALONE.user.nome || STANDALONE.user.login : "" }));
   const detailCli = detailId && clientes.find(c => c.id === detailId);
+  const relPdf = () => {
+    const ag = aggregate(repIds, store[preset] || {}, accMap, clienteNome); const camps = new Map();
+    for (const id of repIds) { const a = accMap.get(id); if (a && a.currency !== "BRL") continue;
+      for (const r of (((store[preset] || {})[id] || {}).rows || [])) { const k = r.name || "Campanha"; const c = camps.get(k) || { name: k, spend: 0, res: 0 }; c.spend += r.spend; c.res += r.res; camps.set(k, c); } }
+    setPrintData({ cliente: cliNome || repGNome || "Todas as contas", periodo: presetName(preset), moeda: "BRL", daily: ag.daily, campanhas: [...camps.values()].filter(c => c.spend > 0).sort((a, b) => b.spend - a.spend).slice(0, 15),
+      metas: clienteSel ? (clientes.find(c => c.id === clienteSel) || {}).metas : null, geradoEm: Date.now() });
+  };
 
   let body;
   if (mcp === undefined) body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3><span class="spin"></span> Conectando à Meta…</h3></div>`;
@@ -1216,7 +1300,8 @@ function App({ boot }) {
           <option value="">Todos os gestores</option>${gestores.map(g => html`<option key=${g.id} value=${g.id}>${g.nome}</option>`)}</select></label>`}
         <label>Cliente<select id="sel-cliente" value=${clienteSel} onChange=${e => setClienteSel(e.target.value)}>
           <option value="">Todos os clientes</option>${repClientes.map(c => html`<option key=${c.id} value=${c.id}>${c.nome}</option>`)}</select></label>
-        ${clienteSel ? html`<button class="btn" onClick=${() => setDetailId(clienteSel)}>Detalhes, PDF e link do cliente</button>` : null}
+        <button class="btn red" disabled=${busy || !repIds.length} onClick=${relPdf}>Gerar PDF</button>
+        ${clienteSel ? html`<button class="btn" onClick=${() => setDetailId(clienteSel)}>Detalhes e link do cliente</button>` : null}
       </div>
       <${Dashboard} ids=${repIds} bucket=${store[preset] || {}} prevBucket=${prevR ? store[prevKey] : null} accMap=${accMap} prog=${prog} preset=${preset} clienteNome=${clienteNome} scopeLabel=${cliNome || repGNome || "Todas as contas"} onRefresh=${refresh} loading=${busy}
         extra=${canAdmin && !repGestor && !clienteSel ? html`<${GestorRank} ids=${repIds} bucket=${store[preset] || {}} prevBucket=${prevR ? store[prevKey] : null} accMap=${accMap} clientes=${clientes} clienteDe=${clienteDe} gestores=${gestores} />` : null} />
@@ -1246,7 +1331,7 @@ function App({ boot }) {
     ${pwOpen ? html`<${PassDialog} onClose=${() => setPwOpen(false)} />` : null}
     ${detailCli ? html`<${ClientDetail} key=${detailCli.id} cliente=${detailCli} onClose=${() => setDetailId(null)}
       ctx=${{ mcp, db, accounts: accounts.filter(a => a.status !== "CLOSED" && clienteDe(a) === detailCli.id), notas, recargas, contas, canWrite, isAdmin: canAdmin, onWrite, onPrint: setPrintData, T }} />` : null}
-    ${printData ? html`<${PrintLayer} data=${printData} onDone=${() => setPrintData(null)} />` : null}
+    ${printData ? html`<${PdfLayer} data=${printData} onDone=${() => setPrintData(null)} />` : null}
     <footer class="wrap">${STANDALONE ? "Dados ao vivo da API da Meta pelo servidor do painel." : "Dados ao vivo do Meta Ads pelo conector " + SERVER + ", com o seu acesso."} ${lastAt ? "Última busca às " + lastAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) + ". " : ""}Leads são os resultados de cada campanha (formulários, conversas e outros). Contas em outra moeda ficam fora dos totais em R$.</footer>
   </div>`;
 }

@@ -49,6 +49,9 @@ function doPost(e) {
       case 'alertPreview': need_(admin); return json_({ data: alertPreview_() });
       case 'alertRun': need_(admin); return json_({ data: alertaDiario() });
       case 'alertInstall': need_(admin); return json_({ data: instalarAlertas() });
+      case 'evoStatus': need_(admin); return json_({ data: evoStatus_() });
+      case 'evoConnect': need_(admin); return json_({ data: evoConnect_() });
+      case 'evoLogout': need_(admin); return json_({ data: evoLogout_() });
       case 'usersList': need_(admin); return json_({ data: usersList_() });
       case 'userSave': need_(admin); return json_({ data: userSave_(me, req.user || {}) });
       case 'userDelete': need_(admin); userDelete_(me, req.login); return json_({ data: true });
@@ -598,6 +601,60 @@ function evoSend_(numero, texto) {
   if (r.getResponseCode() >= 300) fail_('Evolution API respondeu ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 200));
   return true;
 }
+/* Conexão do WhatsApp na Evolution API: cria a instância, gera o QR Code e mostra a situação. */
+function evoReq_(method, path, body) {
+  const c = alertCfg_(), key = PROPS.getProperty('EVO_KEY');
+  if (!c.evoUrl || !key) fail_('Preencha o endereço da Evolution API e a chave (apikey) e salve.');
+  const o = { method: method, headers: { apikey: key }, muteHttpExceptions: true };
+  if (body) { o.contentType = 'application/json'; o.payload = JSON.stringify(body); }
+  let r;
+  try { r = UrlFetchApp.fetch(c.evoUrl + path, o); } catch (e) { fail_('Não consegui falar com a Evolution API em ' + c.evoUrl + '. Confira o endereço.'); }
+  const txt = r.getContentText() || '';
+  let j = null; try { j = JSON.parse(txt || 'null'); } catch (x) {}
+  if (r.getResponseCode() === 401 || r.getResponseCode() === 403) fail_('A Evolution API recusou a chave (apikey). Use a chave global da sua Evolution.');
+  return { code: r.getResponseCode(), j: j, txt: txt.slice(0, 300) };
+}
+function evoInst_() { const c = alertCfg_(); if (!c.evoInstance) fail_('Preencha o nome da instância e salve.'); return encodeURIComponent(c.evoInstance); }
+function evoQr_(j) {
+  if (!j) return null;
+  const q = j.qrcode && typeof j.qrcode === 'object' ? j.qrcode : j;
+  const b = q.base64 || j.base64;
+  if (!b || typeof b !== 'string') return null;
+  return { img: b.indexOf('data:') === 0 ? b : 'data:image/png;base64,' + b, pairing: q.pairingCode || j.pairingCode || null };
+}
+function evoStatus_() {
+  const r = evoReq_('get', '/instance/connectionState/' + evoInst_());
+  if (r.code === 404) return { state: 'inexistente', instancia: alertCfg_().evoInstance };
+  if (r.code >= 300) fail_('A Evolution API respondeu ' + r.code + ': ' + r.txt);
+  const j = r.j || {};
+  return { state: (j.instance && j.instance.state) || j.state || 'desconhecido', instancia: alertCfg_().evoInstance };
+}
+function evoConnect_() {
+  const st = evoStatus_();
+  if (st.state === 'open') return st;
+  let qr = null;
+  if (st.state === 'inexistente') {
+    const c = alertCfg_();
+    let r = evoReq_('post', '/instance/create', { instanceName: c.evoInstance, qrcode: true, integration: 'WHATSAPP-BAILEYS' });
+    if (r.code === 400) r = evoReq_('post', '/instance/create', { instanceName: c.evoInstance, qrcode: true }); // Evolution v1
+    if (r.code >= 300) fail_('Não consegui criar a instância na Evolution: ' + r.code + ' ' + r.txt);
+    qr = evoQr_(r.j);
+  }
+  if (!qr) {
+    const r = evoReq_('get', '/instance/connect/' + evoInst_());
+    if (r.code >= 300) fail_('Não consegui gerar o QR Code: ' + r.code + ' ' + r.txt);
+    qr = evoQr_(r.j);
+    if (!qr && r.j && r.j.instance && r.j.instance.state === 'open') return { state: 'open', instancia: st.instancia };
+  }
+  if (!qr) fail_('A Evolution não devolveu o QR Code. Tente de novo em alguns segundos.');
+  return { state: 'qrcode', qr: qr.img, pairing: qr.pairing, instancia: st.instancia };
+}
+function evoLogout_() {
+  const r = evoReq_('delete', '/instance/logout/' + evoInst_());
+  if (r.code >= 300 && r.code !== 404) fail_('A Evolution API respondeu ' + r.code + ': ' + r.txt);
+  return evoStatus_();
+}
+
 function emailSend_(to, assunto, texto) {
   MailApp.sendEmail({ to: to, subject: assunto, body: texto.replace(/\*/g, ''), name: 'MK6 Meta Ads' });
 }

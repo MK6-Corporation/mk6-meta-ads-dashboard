@@ -188,6 +188,10 @@ header{padding-top:env(safe-area-inset-top)}main{padding-bottom:env(safe-area-in
 .rtab{width:100%;border-collapse:collapse;font-size:13px}.rtab th,.rtab td{border-bottom:1px solid #e3e3df;padding:6px 8px;text-align:right;color:#121316;background:#fff;position:static}.rtab th:first-child,.rtab td:first-child{text-align:left}
 .rchart{overflow:hidden}.rscroll{overflow-x:auto}.rfoot{font-size:11px;color:#5d6168;margin-top:18px}
 .rprint{display:none}
+.rpdf{position:fixed;left:-12000px;top:0;width:760px;background:#fff;z-index:-1}.rpdf .rsheet{margin:0;border-radius:0}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:60;background:#121316;color:#fff;border-radius:12px;padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;max-width:calc(100vw - 24px);box-shadow:0 10px 30px rgba(0,0,0,.3)}
+.wa{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0;background:var(--bg)}.wah{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
+.qr{display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-top:12px}.qr img{background:#fff;border-radius:12px;padding:8px;width:260px;height:260px}.qr ol{margin:0;padding-left:18px;display:grid;gap:6px;font-size:14px;flex:1 1 240px}
 .dbox .kpi .v{font-size:22px;overflow-wrap:normal}.dbox .kpis{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
 .pubbar{display:flex;gap:10px;align-items:end;justify-content:space-between;flex-wrap:wrap;margin-top:18px}.pubbar label{display:grid;gap:4px;font-size:13px;font-weight:600;color:var(--mute)}.pubbar select{height:44px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:0 10px;font-size:16px}
 @media(max-width:600px){.rkpis{grid-template-columns:repeat(2,1fr)}.rsheet{padding:14px}.dbox{padding:14px}.dmodal{padding:10px 6px}}
@@ -197,6 +201,7 @@ header{padding-top:env(safe-area-inset-top)}main{padding-bottom:env(safe-area-in
  .noprint{display:none!important}
  body.printing #root{display:none!important}
  body.printing .rprint{display:block!important}
+ .pub .rsheet{margin:0;padding:0;max-width:none}
  .rsheet{margin:0;padding:0;max-width:none;border-radius:0}
  .rscroll{overflow:visible}.rtab tr{break-inside:avoid}.rsheet h2{break-after:avoid}
 }

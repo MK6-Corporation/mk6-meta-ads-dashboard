@@ -61,7 +61,8 @@ Durante o dia (8h às 21h), quando uma conta zera, para de rodar ou fica com pag
 A administração recebe o resumo da equipe e o aviso de token da Meta vencendo.
 
 1. No painel, aba **Equipe**:
-   - preencha a **Evolution API**: endereço do servidor, nome da instância e apikey;
+   - preencha a **Evolution API**: endereço do servidor, nome da instância e a apikey global;
+   - clique em **Conectar WhatsApp (QR Code)** e leia o código no celular da MK6 (WhatsApp → Aparelhos conectados → Conectar um aparelho). Se a instância não existir, o painel a cria;
    - preencha os **WhatsApps e e-mails** dos gestores e da administração. Um grupo do WhatsApp também serve: use o ID do grupo (`...@g.us`).
 2. No Apps Script, rode **uma vez** a função `instalarAlertas` (Executar → instalarAlertas). Ela pede as permissões de enviar e-mail e de rodar em horários, e cria os horários.
 3. Use **Enviar teste**, **Ver prévia das mensagens** e **Enviar resumo agora** para conferir.
@@ -76,7 +77,7 @@ A chave da Evolution fica só no servidor, nas Propriedades do script (`EVO_KEY`
   - histórico de alterações dos últimos 14 dias;
   - anotações e registro de recargas, com a previsão da próxima.
 - **Relatório do cliente:**
-  - PDF com a marca MK6;
+  - PDF com a marca MK6, baixado direto (botão **Gerar PDF** no Relatório, nos detalhes do cliente e no link do cliente);
   - link só de leitura para mandar ao cliente. Ao gerar um link novo, o anterior é desativado.
 - **Comparação com o período anterior** nos números do Relatório, e **ranking de gestores** (só administradores).
 - **Exportar planilha:** CSV que abre no Excel e no Google Sheets, em todas as tabelas.

@@ -1,6 +1,6 @@
 // MK6 Meta Ads: guarda a "casca" do painel para abrir rápido e instalar como app.
 // Os dados da Meta e o login nunca ficam guardados: vão sempre direto ao servidor.
-const CACHE = 'mk6-ads-v2';
+const CACHE = 'mk6-ads-v3';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'logo-mk6.png', 'icon-192.png', 'icon-512.png', 'favicon.ico', 'manifest.webmanifest'];
 const LIBS = /^https:\/\/(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|fonts\.(googleapis|gstatic)\.com)\//;
 
