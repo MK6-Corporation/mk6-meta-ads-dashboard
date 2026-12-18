@@ -841,9 +841,11 @@ function App({ boot }) {
         <div class="brand"><img src="logo-mk6.png" alt="MK6" width="94" height="32" /><small>Meta Ads ao vivo</small></div>
         <div class="sp"></div>
         ${STANDALONE ? html`<span class="who">${STANDALONE.user.nome || STANDALONE.user.login || ""}<small>${PAPEL[role()] || ""}</small></span>` : null}
+        <div class="acts">
         ${STANDALONE && role() !== "master" ? html`<button class="btn ghost" onClick=${() => setPwOpen(true)}>Minha senha</button>` : null}
         ${STANDALONE ? html`<button class="btn ghost" onClick=${STANDALONE.logout}>Sair</button>` : null}
         <button class="btn pri" onClick=${refresh} disabled=${!mcp || busy}>${busy ? html`<span class="spin"></span> Atualizando` : "Atualizar"}</button>
+        </div>
       </div>
       <div class="tabs" role="tablist">${tabs.map(([k, l]) => html`<button key=${k} class="tab" role="tab" aria-selected=${tab === k} onClick=${() => setTab(k)}>${l}</button>`)}</div>
     </div></header>

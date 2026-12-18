@@ -2,7 +2,16 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#e3122c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="favicon.ico" sizes="32x32">
+<link rel="icon" href="icon-192.png" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MK6 Ads">
 <title>MK6 · Meta Ads ao vivo</title>
 <meta name="claude:search" content="Painel diário de tráfego pago da MK6 que busca ao vivo os dados das contas de anúncio no Meta Ads. Na aba Hoje cada gestor vê só os seus clientes, com leads de hoje, CPL do dia, CPL médio de 7 dias e alertas de saldo zerado ou acabando. Também mostra investimento, impressões, cliques, CTR, CPC, resultados e CPL, gráficos diários e tabela por dia. Tem visão geral, aba por gestor de tráfego e cadastro de gestores com BMs vinculadas, clientes e contas.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -134,6 +143,16 @@ svg .recharts-cartesian-axis-tick-value{fill:var(--mute)}.recharts-cartesian-gri
 footer{padding:28px 0 40px;font-size:13px;color:var(--mute)}
 .boot{padding:60px 20px;text-align:center;color:var(--mute)}
 @media(max-width:600px){.wrap{padding:0 14px}.chart{height:250px}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+.acts{display:flex;gap:10px;align-items:center}
+header{padding-top:env(safe-area-inset-top)}main{padding-bottom:env(safe-area-inset-bottom)}
+.tabs{scrollbar-width:none;-webkit-overflow-scrolling:touch}.tabs::-webkit-scrollbar{display:none}
+@media(max-width:600px){
+ .top{gap:10px 12px;padding-block:12px}.brand img{height:26px}.brand small{font-size:12px}
+ .acts{flex:1 1 100%}.acts .btn{flex:1;justify-content:center;text-align:center;min-height:40px;padding-inline:10px;font-size:14px}
+ .tabs{margin-inline:-14px;padding-inline:14px;gap:2px;scroll-snap-type:x proximity}.tab{padding:11px 13px;font-size:15px;scroll-snap-align:start}
+ .fil{gap:10px}.fil label{flex:1 1 100%}.fil select{width:100%;min-width:0}
+ .cfg select,.cfg input{min-width:0;width:100%}
+}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
@@ -147,5 +166,6 @@ footer{padding:28px 0 40px;font-size:13px;color:var(--mute)}
 <script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
 <script src="config.js"></script>
 <script src="app.js"></script>
+<script>if('serviceWorker' in navigator&&location.protocol==='https:'&&!window.claude)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}))</script>
 </body>
 </html>

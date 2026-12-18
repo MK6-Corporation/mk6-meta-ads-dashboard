@@ -48,6 +48,13 @@ Esse endereço pode ficar público: sem usuário e senha ele não entrega nada.
 ### 4. GitHub Pages
 **Settings → Pages → Deploy from a branch → main → / (root) → Save.**
 
+## Instalar no celular (app)
+O painel é um PWA: abre como aplicativo, com o ícone da MK6 Meta Ads.
+- **Android (Chrome):** abra o site → menu ⋮ → **Instalar app** (ou "Adicionar à tela inicial").
+- **iPhone (Safari):** abra o site → botão Compartilhar → **Adicionar à Tela de Início**.
+
+O app guarda só os arquivos do painel para abrir rápido. Os dados da Meta e o login vão sempre direto ao servidor.
+
 ## Usuários e papéis
 | Papel | Quem é | O que vê e faz |
 |---|---|---|
