@@ -117,6 +117,13 @@ svg .recharts-cartesian-axis-tick-value{fill:var(--mute)}.recharts-cartesian-gri
 .bms{display:flex;flex-wrap:wrap;gap:6px}
 .bm{display:inline-flex;align-items:center;gap:2px;padding:2px 2px 2px 10px;border-radius:99px;background:var(--card);border:1px solid var(--line);font-size:13px;font-weight:600}
 .x.sm{width:28px;height:28px;font-size:16px}
+.login{min-height:100vh;display:grid;place-items:center;padding:20px;background:var(--red)}
+.lbox{width:min(100%,400px);background:var(--card);border-radius:18px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.25)}
+.lhead{background:#121316;color:#fff;padding:22px 24px;display:flex;align-items:center;gap:14px}.lhead img{height:40px;width:auto}.lhead span{font-weight:600;font-size:14px;opacity:.85;padding-left:14px;border-left:1px solid rgba(255,255,255,.35)}
+.lbody{padding:24px;display:grid;gap:14px}.lbody h1{margin:0;font-size:28px;font-weight:800}.lbody .note{margin:-8px 0 0}
+.lbody label{display:grid;gap:6px;font-size:13px;font-weight:600;color:var(--mute)}
+.lbody input{height:48px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 12px;font-size:16px;color:var(--ink)}
+.lbody .btn{height:48px;justify-content:center;font-size:16px}.lerr{margin:0;color:var(--redd);font-weight:600;font-size:14px}
 footer{padding:28px 0 40px;font-size:13px;color:var(--mute)}
 .boot{padding:60px 20px;text-align:center;color:var(--mute)}
 @media(max-width:600px){.wrap{padding:0 14px}.chart{height:250px}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
@@ -131,6 +138,7 @@ footer{padding:28px 0 40px;font-size:13px;color:var(--mute)}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/prop-types/15.8.1/prop-types.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/recharts@2.12.7/umd/Recharts.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
+<script src="config.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

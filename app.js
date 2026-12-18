@@ -85,6 +85,7 @@ async function fetchAccounts(mcp, fresh) {
           id, name: String(a.ad_account_name || id), bmId: String(a.business_id || ""), bmName: String(a.business_name || "").trim(),
           status, currency: String(a.currency || "BRL"),
           hasPay: a.has_payment_method !== false,
+          saldoMeta: a.saldo_meta != null && isFinite(Number(a.saldo_meta)) ? Number(a.saldo_meta) : null,
           usable: a.is_ads_mcp_enabled !== false && a.is_queryable !== false && !["DISABLED","CLOSED"].includes(status),
           reason: String(a.not_queryable_reason || a.is_ads_mcp_disabled_reason || "")
         });
@@ -150,7 +151,9 @@ function aggregate(ids, bucket, accMap, clienteNome) {
 
 function errText(e) {
   switch (e && e.code) {
-    case "needs_reauth": return "A conexão com a Meta expirou. Reconecte o conector " + SERVER + " em claude.ai → Configurações → Conectores.";
+    case "unauthorized": return "Sua sessão expirou. Saia e entre de novo.";
+    case "needs_reauth": if (STANDALONE) return "O token da Meta expirou ou foi revogado. Gere um novo e atualize o META_TOKEN no Apps Script.";
+      return "A conexão com a Meta expirou. Reconecte o conector " + SERVER + " em claude.ai → Configurações → Conectores.";
     case "server_not_connected": case "server_not_found": return "O conector " + SERVER + " não está conectado para você. Verifique em claude.ai → Configurações → Conectores.";
     case "selection_required": return "Há mais de um conector com o nome " + SERVER + ". Escolha qual usar no aviso do Claude.";
     case "approval_required": return "Esta página precisa da sua permissão para ler os dados da Meta.";
@@ -164,9 +167,72 @@ function errText(e) {
   }
 }
 
+let STANDALONE = null; // { mcp, db, logout } quando aberto fora do claude.ai (GitHub Pages)
 async function getClaude() {
+  if (STANDALONE) return { use: async n => n === "mcp" ? STANDALONE.mcp : n === "db" ? STANDALONE.db : null };
   for (let i = 0; i < 40 && !(window.claude && window.claude.use); i++) await sleep(100);
   return window.claude && window.claude.use ? window.claude : null;
+}
+
+/* ---------- Modo independente: servidor Apps Script guarda o token da Meta e confere o login ---------- */
+function apiCaller(url, getToken) {
+  return async (action, params) => {
+    let r;
+    try { r = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action, token: getToken(), ...(params || {}) }) }); }
+    catch (e) { throw { code: "server_unavailable", retryable: true, message: "Sem conexão com o servidor do painel." }; }
+    if (!r.ok) throw { code: "server_unavailable", retryable: r.status >= 500, message: "Servidor do painel respondeu " + r.status };
+    let j; try { j = await r.json(); } catch (e) { throw { code: "upstream_error", message: "Resposta inválida do servidor do painel." }; }
+    if (j && j.error) throw { code: j.code || "tool_error", message: String(j.error), retryable: !!j.retryable };
+    return j ? j.data : null;
+  };
+}
+function makeStandalone(call) {
+  const mcp = { callTool: async (server, tool, input, opts) => {
+    const data = await call("tool", { tool, input, fresh: !!(opts && opts.cache && opts.cache.refresh) });
+    return { content: [{ type: "text", text: JSON.stringify(data) }] };
+  } };
+  let docs = null, loading = null; const subs = new Set();
+  const meta = { fromCache: false, hasPendingWrites: false };
+  const snapOf = c => { const list = Object.entries(docs || {}).filter(([k]) => { const p = k.split("/"); return p.length === 2 && p[0] === c; }).map(([k, v]) => ({ id: k.split("/")[1], exists: true, data: () => v, metadata: meta })); return { docs: list, size: list.length, empty: !list.length, metadata: meta, docChanges: () => [] }; };
+  const emit = () => { for (const s of subs) s.f(snapOf(s.c)); };
+  const load = async () => { const d = await call("dbList", {}); docs = d && typeof d === "object" ? d : {}; emit(); };
+  const ensure = () => { if (!loading) { loading = load().catch(e => { for (const s of subs) s.e && s.e({ code: "unavailable", message: String(e && e.message || e) }); }); setInterval(() => { if (document.visibilityState === "visible") load().catch(() => {}); }, 60000); } return loading; };
+  const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  const docRef = path => ({ id: path.split("/").pop(), path,
+    set: async d => { await call("dbSet", { path, data: d }); docs = { ...(docs || {}), [path]: d }; emit(); },
+    update: async d => { const cur = docs && docs[path]; if (!cur) throw { code: "unavailable", message: "Registro não encontrado; atualize a página." }; const n = { ...cur, ...d }; await call("dbSet", { path, data: n }); docs = { ...docs, [path]: n }; emit(); },
+    delete: async () => { await call("dbDelete", { path }); const n = { ...(docs || {}) }; delete n[path]; docs = n; emit(); } });
+  const db = { doc: docRef, collection: c => ({ path: c, doc: id => docRef(c + "/" + (id || rid())),
+    onSnapshot: (f, e) => { const s = { c, f, e }; subs.add(s); ensure().then(() => { if (subs.has(s) && docs) f(snapOf(c)); }); return () => subs.delete(s); } }) };
+  return { mcp, db };
+}
+
+function Login({ apiUrl, onOk }) {
+  const [user, setUser] = useState(""); const [pass, setPass] = useState("");
+  const [st, setSt] = useState({ busy: false, err: "" });
+  const go = async () => {
+    if (st.busy || !user.trim() || !pass) return;
+    setSt({ busy: true, err: "" });
+    try {
+      const data = await apiCaller(apiUrl, () => null)("login", { user: user.trim(), pass });
+      if (!data || !data.token) throw { message: "Usuário ou senha incorretos." };
+      onOk(data.token);
+    } catch (e) { setSt({ busy: false, err: String(e && e.message || "Não foi possível entrar.") }); }
+  };
+  const key = e => { if (e.key === "Enter") go(); };
+  return html`<div class="login">
+    <div class="lbox">
+      <div class="lhead"><img src="logo-mk6.png" alt="MK6" width="118" height="40" /><span>Meta Ads ao vivo</span></div>
+      <div class="lbody">
+        <h1>Entrar no painel</h1>
+        <p class="note">Acesso restrito à equipe MK6.</p>
+        <label>Usuário<input id="login-user" autocomplete="username" value=${user} onInput=${e => setUser(e.target.value)} onKeyDown=${key} autoFocus /></label>
+        <label>Senha<input id="login-pass" type="password" autocomplete="current-password" value=${pass} onInput=${e => setPass(e.target.value)} onKeyDown=${key} /></label>
+        ${st.err ? html`<p class="lerr" role="alert">${st.err}</p>` : null}
+        <button class="btn red" onClick=${go} disabled=${st.busy || !user.trim() || !pass}>${st.busy ? html`<span class="spin"></span> Entrando…` : "Entrar"}</button>
+      </div>
+    </div>
+  </div>`;
 }
 
 /* ---------- Componentes ---------- */
@@ -413,16 +479,20 @@ function analyzeAccount(a, entry, saldoEntry, saldoInfo, T) {
   for (let i = 1; i <= 7; i++) { const d = day(addDays(T, -i)); spend7 += d.spend; res7 += d.res; if (i > 1 && d.spend > 0) active++; }
   Object.assign(out, { spendT: t.spend, resT: t.res, cplT: div(t.spend, t.res), spend7, res7, cpl7: div(spend7, res7), avgDaily: spend7 / 7, spendY: y.spend });
   // Saldo informado pelo gestor
-  if (saldoInfo && ok(saldoInfo.valor) && /^\d{4}-\d{2}-\d{2}$/.test(String(saldoInfo.dia || ""))) {
+  const saldoAlert = () => {
+    out.saldoDias = out.avgDaily > 0 ? out.saldo / out.avgDaily : null;
+    if (out.saldo <= 0) add(2, "Saldo zerado");
+    else if (out.saldoDias != null && out.saldoDias <= 1) add(2, "Saldo acaba hoje ou amanhã");
+    else if (out.saldoDias != null && out.saldoDias <= 3) { const n = Math.max(1, Math.floor(out.saldoDias)); add(1, "Saldo dura cerca de " + n + (n === 1 ? " dia" : " dias")); }
+  };
+  if (ok(a.saldoMeta)) { out.saldo = a.saldoMeta; out.saldoMeta = true; saldoAlert(); }
+  else if (saldoInfo && ok(saldoInfo.valor) && /^\d{4}-\d{2}-\d{2}$/.test(String(saldoInfo.dia || ""))) {
     let since = null;
     if (saldoInfo.dia >= addDays(T, -7)) { since = 0; for (const [k, v] of Object.entries(by)) if (k >= saldoInfo.dia) since += v.spend; }
     else if (saldoEntry && saldoEntry.total != null) since = saldoEntry.total;
     if (since != null) {
       const est = saldoInfo.valor - Math.max(0, since - (num(saldoInfo.gastoNoDia) || 0));
-      out.saldo = est; out.saldoDias = out.avgDaily > 0 ? est / out.avgDaily : null;
-      if (est <= 0) add(2, "Saldo zerado");
-      else if (out.saldoDias != null && out.saldoDias <= 1) add(2, "Saldo acaba hoje ou amanhã");
-      else if (out.saldoDias != null && out.saldoDias <= 3) add(1, "Saldo acaba em cerca de " + Math.max(2, Math.floor(out.saldoDias)) + " dias");
+      out.saldo = est; saldoAlert();
     } else out.saldoLoading = true;
   }
   if (out.saldo == null || out.saldo > 0) if (y.spend === 0 && t.spend === 0 && active >= 2) add(2, "Parou de veicular desde ontem: confira saldo e pagamento");
@@ -450,7 +520,7 @@ function Today({ ctx }) {
   const nAtt = cards.filter(x => x.lvl > 0).length;
   const allAlerts = cards.flatMap(x => x.an.flatMap(y => y.alerts));
   const zerou = cards.filter(x => x.an.some(y => y.alerts.some(a => a.lvl === 2 && /zerado|Pagamento pendente|Parou de veicular|desativada/.test(a.txt)))).length;
-  const acabando = cards.filter(x => x.an.some(y => y.alerts.some(a => /Saldo acaba/.test(a.txt)))).length;
+  const acabando = cards.filter(x => x.an.some(y => y.alerts.some(a => /Saldo acaba|Saldo dura/.test(a.txt)))).length;
   const brlCards = cards.filter(x => x.cur === "BRL");
   const tSpend = brlCards.reduce((s, x) => s + x.spendT, 0), tRes = cards.reduce((s, x) => s + x.resT, 0);
   const t7S = brlCards.reduce((s, x) => s + x.spend7, 0), t7R = brlCards.reduce((s, x) => s + x.res7, 0);
@@ -503,15 +573,15 @@ function Today({ ctx }) {
         ${x.an.flatMap(z => z.alerts).length ? html`<ul class="al">${x.an.flatMap((z, i) => z.alerts.map((a, j) => html`<li key=${i + "-" + j} class=${a.lvl === 2 ? "c" : "w"}>${a.txt}${x.accs.length > 1 ? html` <span class="tag">${z.acc.name}</span>` : null}</li>`))}</ul>` : null}
         <div class="sl">${x.an.map(z => { const s = contas[z.acc.id] && contas[z.acc.id].saldo; const ed = editing === z.acc.id;
           return html`<div class="slr" key=${z.acc.id}>
-            <div><div class="l">Saldo${x.accs.length > 1 ? " · " + z.acc.name : ""}</div>
+            <div><div class="l">${z.saldoMeta ? "Saldo na Meta" : "Saldo"}${x.accs.length > 1 ? " · " + z.acc.name : ""}</div>
               <div class="sv">${z.saldo != null ? html`${fmtMoney(z.saldo, z.acc.currency)} <span class="note">${z.saldoDias != null && z.saldo > 0 ? "≈ " + (z.saldoDias < 1 ? "menos de 1 dia" : Math.floor(z.saldoDias) + (Math.floor(z.saldoDias) === 1 ? " dia" : " dias")) : ""}</span>`
                 : z.saldoLoading ? "calculando…" : s ? "—" : html`<span class="note">não informado</span>`}</div>
-              ${s && s.dia ? html`<div class="note">Informado ${fmtMoney(num(s.valor), z.acc.currency)} em ${dLabel(s.dia)}</div>` : null}</div>
-            ${ed ? html`<div class="row"><input id=${"saldo-" + z.acc.id} inputmode="decimal" placeholder="Saldo atual em R$" value=${val} onInput=${e => setVal(e.target.value)} onKeyDown=${e => e.key === "Enter" && saveSaldo(z.acc)} aria-label="Saldo atual da conta" /><button class="btn sm red" onClick=${() => saveSaldo(z.acc)}>Salvar</button><button class="btn sm" onClick=${() => setEditing(null)}>Cancelar</button></div>`
+              ${z.saldoMeta ? html`<div class="note">Lido direto da conta</div>` : s && s.dia ? html`<div class="note">Informado ${fmtMoney(num(s.valor), z.acc.currency)} em ${dLabel(s.dia)}</div>` : null}</div>
+            ${z.saldoMeta ? null : ed ? html`<div class="row"><input id=${"saldo-" + z.acc.id} inputmode="decimal" placeholder="Saldo atual em R$" value=${val} onInput=${e => setVal(e.target.value)} onKeyDown=${e => e.key === "Enter" && saveSaldo(z.acc)} aria-label="Saldo atual da conta" /><button class="btn sm red" onClick=${() => saveSaldo(z.acc)}>Salvar</button><button class="btn sm" onClick=${() => setEditing(null)}>Cancelar</button></div>`
               : html`<button class="btn sm" disabled=${!canWrite || !z.acc.usable} onClick=${() => { setEditing(z.acc.id); setVal(""); }}>${s ? "Atualizar saldo" : "Informar saldo"}</button>`}
           </div>`; })}</div>` : html`<p class="note">Nenhuma conta de anúncio vinculada a este cliente.</p>`}
       </article>`; })}</div>
-    ${cards.length ? html`<p class="note" style=${{ marginTop: 14 }}>A Meta não informa o saldo pré-pago pelo conector. "Zerou" vem de pagamento pendente, conta desativada, conta que parou de veicular ou do saldo que você informou menos o que já foi gasto desde então.</p>` : null}
+    ${cards.length ? html`<p class="note" style=${{ marginTop: 14 }}>"Zerou" vem do saldo lido na Meta (quando ela informa), de pagamento pendente, conta desativada, conta que parou de veicular ou do saldo que você informou menos o que já foi gasto desde então.</p>` : null}
   </div>`;
 }
 
@@ -652,7 +722,7 @@ function App({ boot }) {
   if (mcp === undefined) body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3><span class="spin"></span> Conectando à Meta…</h3></div>`;
   else if (mcp === null) body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3>Conector da Meta indisponível aqui</h3><p>Os dados ao vivo só aparecem com o painel aberto no claude.ai, com o conector ${SERVER} conectado à sua conta.</p><a class="btn red" style=${{ textDecoration: "none", marginTop: 10 }} href="https://claude.ai/artifact/VBY4LAMCHqj5TT2DmXoDVD">Abrir no claude.ai</a></div>`;
   else if (accSt.st === "error") body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3>Não foi possível listar as contas da Meta</h3><p>${errText(accSt.err)}</p><button class="btn red" onClick=${() => loadAccounts(true)}>${accSt.err && accSt.err.code === "approval_required" ? "Permitir acesso à Meta" : "Tentar de novo"}</button></div>`;
-  else if (accSt.st !== "ok") body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3><span class="spin"></span> Listando as contas de anúncio…</h3><p>Na primeira vez o Claude pede sua permissão para ler o Meta Ads.</p></div>`;
+  else if (accSt.st !== "ok") body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3><span class="spin"></span> Listando as contas de anúncio…</h3>${STANDALONE ? null : html`<p>Na primeira vez o Claude pede sua permissão para ler o Meta Ads.</p>`}</div>`;
   else if (tab === "config") body = html`<${Config} db=${db} dbSt=${dbSt} accounts=${accounts} gestores=${gestores} clientes=${clientes} contas=${contas} clienteDe=${clienteDe} bmList=${bmList} readOnly=${readOnly} onWrite=${onWrite} ui=${ui} setUi=${setUi} />`;
   else if (tab === "hoje") body = html`<${Today} ctx=${{ gestores, gestorSel, setGestorSel, clientes, accounts, clienteDe, todayBucket: store[hojeKey] || {}, saldoBucket, contas, T, prog, onSaveSaldo, canWrite, goConfig: () => setTab("config"), lastAt }} />`;
   else body = html`<div>
@@ -672,6 +742,7 @@ function App({ boot }) {
       <div class="top">
         <div class="brand"><img src="logo-mk6.png" alt="MK6" width="94" height="32" /><small>Meta Ads ao vivo</small></div>
         <div class="sp"></div>
+        ${STANDALONE ? html`<button class="btn" style=${{ background: "transparent", color: "#fff", borderColor: "rgba(255,255,255,.5)" }} onClick=${STANDALONE.logout}>Sair</button>` : null}
         <button class="btn pri" onClick=${refresh} disabled=${!mcp || busy}>${busy ? html`<span class="spin"></span> Atualizando` : "Atualizar"}</button>
       </div>
       <div class="tabs" role="tablist">${tabs.map(([k, l]) => html`<button key=${k} class="tab" role="tab" aria-selected=${tab === k} onClick=${() => setTab(k)}>${l}</button>`)}</div>
@@ -680,15 +751,26 @@ function App({ boot }) {
       ${wErr ? html`<div class="bar-st"><span class="pill err">Não foi possível salvar: ${String(wErr.message || wErr.code || "erro")}</span></div>` : null}
       ${body}
     </main>
-    <footer class="wrap">Dados ao vivo do Meta Ads pelo conector ${SERVER}, com o seu acesso. ${lastAt ? "Última busca às " + lastAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) + ". " : ""}Leads são os resultados de cada campanha (formulários, conversas e outros). Contas em outra moeda ficam fora dos totais em R$.</footer>
+    <footer class="wrap">${STANDALONE ? "Dados ao vivo da API da Meta pelo servidor do painel." : "Dados ao vivo do Meta Ads pelo conector " + SERVER + ", com o seu acesso."} ${lastAt ? "Última busca às " + lastAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) + ". " : ""}Leads são os resultados de cada campanha (formulários, conversas e outros). Contas em outra moeda ficam fora dos totais em R$.</footer>
   </div>`;
 }
 
 /* ---------- Início ---------- */
 const root = ReactDOM.createRoot(document.getElementById("root"));
 const start = data => root.render(html`<${App} boot=${data && typeof data === "object" ? data : {}} />`);
-try {
-  const h = window.claude && window.claude.hot;
-  if (h && h.ready) h.ready(start); else start(h && h.data || {});
-} catch (e) { start({}); }
+const apiUrl = String((window.MK6_CONFIG && window.MK6_CONFIG.apiUrl) || "").trim();
+(async () => {
+for (let i = 0; i < 15 && !window.claude; i++) await sleep(100);
+if (window.claude || !/^https:\/\//.test(apiUrl)) {
+  try {
+    const h = window.claude && window.claude.hot;
+    if (h && h.ready) h.ready(start); else start(h && h.data || {});
+  } catch (e) { start({}); }
+} else {
+  // Fora do claude.ai: tela de login; o token da sessão fica só na memória desta aba
+  let token = null;
+  const enter = t => { token = t; STANDALONE = { ...makeStandalone(apiCaller(apiUrl, () => token)), logout: () => { token = null; STANDALONE = null; location.reload(); } }; start({}); };
+  root.render(html`<${Login} apiUrl=${apiUrl} onOk=${enter} />`);
+}
+})();
 }

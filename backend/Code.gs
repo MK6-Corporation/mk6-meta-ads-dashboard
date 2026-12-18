@@ -1,0 +1,221 @@
+/**
+ * MK6 · Meta Ads ao vivo — servidor do painel (Google Apps Script).
+ *
+ * Guarda o token da Meta e o login da equipe nas Propriedades do script
+ * (nunca no código nem no GitHub), confere o login de quem abre o painel,
+ * busca os dados na API da Meta e guarda o cadastro de gestores, clientes e contas.
+ *
+ * Propriedades do script (Configurações do projeto → Propriedades do script):
+ *   META_TOKEN    token de acesso da Meta com a permissão ads_read (obrigatório)
+ *   APP_USER      usuário do painel (obrigatório)
+ *   APP_PASS      senha do painel (obrigatório)
+ *   GRAPH_VERSION versão da API, padrão v23.0 (opcional)
+ *   SESSION_HOURS duração da sessão em horas, padrão 12 (opcional)
+ */
+
+const PROPS = PropertiesService.getScriptProperties();
+const COLLECTIONS = ['gestores', 'clientes', 'contas'];
+const STATUS = { 1: 'ACTIVE', 2: 'DISABLED', 3: 'UNSETTLED', 7: 'PENDING_RISK_REVIEW', 8: 'PENDING_SETTLEMENT', 9: 'IN_GRACE_PERIOD', 100: 'PENDING_CLOSURE', 101: 'CLOSED', 201: 'ANY_ACTIVE', 202: 'ANY_CLOSED' };
+
+function doGet() { return json_({ ok: true, app: 'MK6 Meta Ads' }); }
+
+function doPost(e) {
+  let req;
+  try { req = JSON.parse(e && e.postData && e.postData.contents || '{}'); }
+  catch (x) { return json_({ error: 'Requisição inválida.', code: 'bad_request' }); }
+  try {
+    if (req.action === 'login') return json_(login_(req.user, req.pass));
+    if (!checkToken_(req.token)) return json_({ error: 'Sua sessão expirou. Entre de novo.', code: 'unauthorized' });
+    switch (req.action) {
+      case 'tool': return json_({ data: tool_(String(req.tool || ''), req.input || {}, !!req.fresh) });
+      case 'dbList': return json_({ data: dbList_() });
+      case 'dbSet': dbSet_(req.path, req.data); return json_({ data: true });
+      case 'dbDelete': dbDelete_(req.path); return json_({ data: true });
+    }
+    return json_({ error: 'Ação desconhecida.', code: 'bad_request' });
+  } catch (err) {
+    return json_({ error: String(err && err.message || err), code: err && err.code || 'tool_error', retryable: !!(err && err.retryable) });
+  }
+}
+
+/* ---------- Login ---------- */
+function secret_() {
+  let s = PROPS.getProperty('SESSION_SECRET');
+  if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); PROPS.setProperty('SESSION_SECRET', s); }
+  return s;
+}
+function sign_(text) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(text, secret_())).replace(/=+$/, '');
+}
+function login_(user, pass) {
+  const U = PROPS.getProperty('APP_USER'), P = PROPS.getProperty('APP_PASS');
+  if (!U || !P) return { error: 'O login do painel ainda não foi configurado no servidor.', code: 'unauthorized' };
+  const cache = CacheService.getScriptCache();
+  const fails = Number(cache.get('login_fails') || 0);
+  if (fails >= 10) return { error: 'Muitas tentativas erradas. Espere 10 minutos.', code: 'unauthorized' };
+  if (String(user || '') !== U || String(pass || '') !== P) {
+    cache.put('login_fails', String(fails + 1), 600);
+    Utilities.sleep(800);
+    return { error: 'Usuário ou senha incorretos.', code: 'unauthorized' };
+  }
+  const hours = Number(PROPS.getProperty('SESSION_HOURS') || 12);
+  const exp = String(Date.now() + hours * 3600e3);
+  return { data: { token: exp + '.' + sign_(exp) } };
+}
+function checkToken_(token) {
+  const p = String(token || '').split('.');
+  return p.length === 2 && /^\d+$/.test(p[0]) && Number(p[0]) > Date.now() && sign_(p[0]) === p[1];
+}
+
+/* ---------- Cadastro (gestores, clientes, contas) ---------- */
+function validPath_(path) {
+  const p = String(path || '').split('/');
+  if (p.length !== 2 || COLLECTIONS.indexOf(p[0]) < 0 || !/^[A-Za-z0-9_.\-]{1,80}$/.test(p[1])) {
+    const e = new Error('Caminho inválido.'); e.code = 'bad_request'; throw e;
+  }
+  return p.join('/');
+}
+function dbList_() {
+  const all = PROPS.getProperties(), out = {};
+  Object.keys(all).forEach(k => { if (k.indexOf('db:') === 0) { try { out[k.slice(3)] = JSON.parse(all[k]); } catch (x) {} } });
+  return out;
+}
+function dbSet_(path, data) {
+  const key = 'db:' + validPath_(path);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) { const e = new Error('Dados inválidos.'); e.code = 'bad_request'; throw e; }
+  const text = JSON.stringify(data);
+  if (text.length > 8000) { const e = new Error('Registro grande demais.'); e.code = 'bad_request'; throw e; }
+  const lock = LockService.getScriptLock(); lock.waitLock(10000);
+  try { PROPS.setProperty(key, text); } finally { lock.releaseLock(); }
+}
+function dbDelete_(path) {
+  const key = 'db:' + validPath_(path);
+  const lock = LockService.getScriptLock(); lock.waitLock(10000);
+  try { PROPS.deleteProperty(key); } finally { lock.releaseLock(); }
+}
+
+/* ---------- API da Meta ---------- */
+function graph_(path, params) {
+  const token = PROPS.getProperty('META_TOKEN');
+  if (!token) { const e = new Error('O token da Meta (META_TOKEN) não foi configurado no servidor.'); e.code = 'needs_reauth'; throw e; }
+  const v = PROPS.getProperty('GRAPH_VERSION') || 'v23.0';
+  const qs = Object.keys(params).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k])).join('&');
+  let url = 'https://graph.facebook.com/' + v + '/' + path + '?' + qs + '&access_token=' + encodeURIComponent(token);
+  const rows = [];
+  for (let i = 0; i < 25 && url; i++) {
+    const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    const code = r.getResponseCode();
+    let j = {}; try { j = JSON.parse(r.getContentText() || '{}'); } catch (x) {}
+    if (code >= 400 || j.error) {
+      const ge = j.error || {};
+      const e = new Error('Meta: ' + (ge.message || ('HTTP ' + code)));
+      e.code = ge.code === 190 ? 'needs_reauth' : (code >= 500 || [1, 2, 4, 17, 32, 613, 80000, 80004].indexOf(ge.code) >= 0) ? 'server_unavailable' : 'tool_error';
+      e.retryable = e.code === 'server_unavailable';
+      e.metaCode = ge.code;
+      throw e;
+    }
+    if (Array.isArray(j.data)) rows.push.apply(rows, j.data);
+    url = j.paging && j.paging.next || null;
+  }
+  return rows;
+}
+
+function cached_(key, fresh, seconds, fn) {
+  const cache = CacheService.getScriptCache();
+  const k = 'c:' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, key));
+  if (!fresh) { const hit = cache.get(k); if (hit) { try { return JSON.parse(hit); } catch (x) {} } }
+  const val = fn();
+  try { const t = JSON.stringify(val); if (t.length < 95000) cache.put(k, t, seconds); } catch (x) {}
+  return val;
+}
+
+function money_(text) {
+  // "R$ 1.234,56" ou "$1,234.56" → número
+  const m = String(text || '').match(/-?\d[\d.,]*/);
+  if (!m) return null;
+  let s = m[0];
+  const lc = Math.max(s.lastIndexOf(','), s.lastIndexOf('.'));
+  if (lc >= 0 && s.length - lc - 1 === 2) s = s.slice(0, lc).replace(/[.,]/g, '') + '.' + s.slice(lc + 1);
+  else s = s.replace(/[.,]/g, '');
+  const n = Number(s);
+  return isFinite(n) ? n : null;
+}
+
+function accounts_(fresh) {
+  return cached_('accounts', fresh, 600, () => {
+    let list;
+    try {
+      list = graph_('me/adaccounts', { fields: 'account_id,name,account_status,currency,business{id,name},is_prepay_account,spend_cap,amount_spent,funding_source_details', limit: 100 });
+    } catch (e) {
+      if (e.code !== 'tool_error') throw e;
+      list = graph_('me/adaccounts', { fields: 'account_id,name,account_status,currency,business{id,name}', limit: 100 });
+    }
+    return {
+      ad_accounts: list.map(a => {
+        let saldo = null;
+        if (a.is_prepay_account && a.funding_source_details && a.funding_source_details.display_string) saldo = money_(a.funding_source_details.display_string);
+        if (saldo == null && Number(a.spend_cap) > 0) saldo = (Number(a.spend_cap) - Number(a.amount_spent || 0)) / 100;
+        const status = STATUS[a.account_status] || String(a.account_status || '');
+        return {
+          ad_account_id: String(a.account_id || String(a.id || '').replace(/^act_/, '')),
+          ad_account_name: a.name || '',
+          business_id: a.business ? String(a.business.id) : '',
+          business_name: a.business ? a.business.name || '' : '',
+          account_status: status,
+          currency: a.currency || 'BRL',
+          is_ads_mcp_enabled: true,
+          is_queryable: status !== 'CLOSED' && status !== 'DISABLED',
+          has_payment_method: true,
+          saldo_meta: saldo
+        };
+      }),
+      next_cursor: null
+    };
+  });
+}
+
+const LEAD_TYPES = ['lead', 'onsite_conversion.lead_grouped', 'offsite_conversion.fb_pixel_lead'];
+const MSG_TYPE = 'onsite_conversion.messaging_conversation_started_7d';
+function leads_(actions) {
+  const v = t => { const a = (actions || []).filter(x => x.action_type === t)[0]; return a ? Number(a.value) || 0 : 0; };
+  let lead = 0; for (let i = 0; i < LEAD_TYPES.length && !lead; i++) lead = v(LEAD_TYPES[i]);
+  return lead + v(MSG_TYPE);
+}
+
+function insights_(input, fresh) {
+  const id = String(input.ad_account_id || '');
+  if (!/^\d+$/.test(id)) { const e = new Error('Conta inválida.'); e.code = 'bad_request'; throw e; }
+  const level = input.level === 'ad_account' || input.level === 'account' ? 'account' : 'campaign';
+  const params = { level: level, fields: 'spend,impressions,clicks,actions,campaign_name', time_increment: String(input.time_increment || '1'), limit: 500 };
+  if (input.time_range) params.time_range = typeof input.time_range === 'string' ? input.time_range : JSON.stringify(input.time_range);
+  else params.date_preset = String(input.date_preset || 'last_7d');
+  const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const touchesToday = (params.time_range || '').indexOf(today) >= 0 || /today|this_/.test(params.date_preset || '');
+  return cached_('ins:' + id + JSON.stringify(params), fresh, touchesToday ? 300 : 1800, () => {
+    const rows = graph_('act_' + id + '/insights', params);
+    return {
+      ad_entities: JSON.stringify(rows.map(r => ({
+        date_start: r.date_start, date_stop: r.date_stop,
+        amount_spent: { value: String(r.spend || '0') },
+        impressions: String(r.impressions || '0'),
+        clicks: String(r.clicks || '0'),
+        results: { values: [{ attribution_windows: ['default'], value: String(leads_(r.actions)) }] },
+        name: r.campaign_name || ''
+      })))
+    };
+  });
+}
+
+function tool_(name, input, fresh) {
+  if (name === 'ads_get_ad_accounts') return accounts_(fresh);
+  if (name === 'ads_get_ad_entities') return insights_(input, fresh);
+  const e = new Error('Consulta não suportada.'); e.code = 'bad_request'; throw e;
+}
+
+function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+/** Rode uma vez pelo editor para testar o token: Executar → testarToken */
+function testarToken() {
+  const r = accounts_(true);
+  Logger.log(r.ad_accounts.length + ' contas encontradas. Primeira: ' + (r.ad_accounts[0] ? r.ad_accounts[0].ad_account_name : '—'));
+}
