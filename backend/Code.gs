@@ -10,7 +10,7 @@
  *                 Pode ser o token do seu perfil (vê todas as contas que você vê) ou de um usuário do sistema.
  *   APP_USER      usuário do painel (obrigatório)
  *   APP_PASS      senha do painel (obrigatório)
- *   GRAPH_VERSION versão da API, padrão v23.0 (opcional)
+ *   GRAPH_VERSION versão da API, padrão v27.0 (opcional)
  *   SESSION_HOURS duração da sessão em horas, padrão 12 (opcional)
  */
 
@@ -99,7 +99,7 @@ function dbDelete_(path) {
 function graph_(path, params) {
   const token = PROPS.getProperty('META_TOKEN');
   if (!token) { const e = new Error('O token da Meta (META_TOKEN) não foi configurado no servidor.'); e.code = 'needs_reauth'; throw e; }
-  const v = PROPS.getProperty('GRAPH_VERSION') || 'v23.0';
+  const v = PROPS.getProperty('GRAPH_VERSION') || 'v27.0';
   const qs = Object.keys(params).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k])).join('&');
   let url = 'https://graph.facebook.com/' + v + '/' + path + '?' + qs + '&access_token=' + encodeURIComponent(token);
   const rows = [];
@@ -184,7 +184,7 @@ function tokenExpiry_() {
   let exp = null;
   try {
     const token = PROPS.getProperty('META_TOKEN');
-    const v = PROPS.getProperty('GRAPH_VERSION') || 'v23.0';
+    const v = PROPS.getProperty('GRAPH_VERSION') || 'v27.0';
     const r = UrlFetchApp.fetch('https://graph.facebook.com/' + v + '/debug_token?input_token=' + encodeURIComponent(token) + '&access_token=' + encodeURIComponent(token), { muteHttpExceptions: true });
     const d = (JSON.parse(r.getContentText() || '{}').data) || {};
     if (d.expires_at != null) exp = Number(d.expires_at) || 0;
