@@ -55,6 +55,34 @@ O painel é um PWA: abre como aplicativo, com o ícone da MK6 Meta Ads.
 
 O app guarda só os arquivos do painel para abrir rápido. Os dados da Meta e o login vão sempre direto ao servidor.
 
+## Alertas automáticos (WhatsApp e e-mail)
+Cada gestor recebe de manhã o resumo só dos clientes dele: leads e CPL de ontem, saldo zerado ou acabando, conta parada, pagamento pendente, anúncios reprovados e metas fora do ritmo.
+Durante o dia (8h às 21h), quando uma conta zera, para de rodar ou fica com pagamento pendente, chega um aviso na hora, uma vez só por problema.
+A administração recebe o resumo da equipe e o aviso de token da Meta vencendo.
+
+1. No painel, aba **Equipe**:
+   - preencha a **Evolution API**: endereço do servidor, nome da instância e apikey;
+   - preencha os **WhatsApps e e-mails** dos gestores e da administração. Um grupo do WhatsApp também serve: use o ID do grupo (`...@g.us`).
+2. No Apps Script, rode **uma vez** a função `instalarAlertas` (Executar → instalarAlertas). Ela pede as permissões de enviar e-mail e de rodar em horários, e cria os horários.
+3. Use **Enviar teste**, **Ver prévia das mensagens** e **Enviar resumo agora** para conferir.
+
+O fuso horário dos alertas é o do projeto do Apps Script (Configurações do projeto → Fuso horário: `(GMT-03:00) São Paulo`).
+A chave da Evolution fica só no servidor, nas Propriedades do script (`EVO_KEY`), e o painel nunca a mostra de volta.
+
+## O que mais o painel faz
+- **Metas por cliente:** CPL máximo, leads por mês e verba do mês. Mostra a projeção no cartão do cliente e gera alertas.
+- **Detalhes do cliente:**
+  - campanhas e anúncios com miniatura do criativo, mais os anúncios reprovados;
+  - histórico de alterações dos últimos 14 dias;
+  - anotações e registro de recargas, com a previsão da próxima.
+- **Relatório do cliente:**
+  - PDF com a marca MK6;
+  - link só de leitura para mandar ao cliente. Ao gerar um link novo, o anterior é desativado.
+- **Comparação com o período anterior** nos números do Relatório, e **ranking de gestores** (só administradores).
+- **Exportar planilha:** CSV que abre no Excel e no Google Sheets, em todas as tabelas.
+- **Conferência diária:** o gestor marca "contas conferidas", e a aba Equipe mostra quem conferiu nos últimos 7 dias.
+- **Registro de acessos:** quem entrou e quando, incluindo senhas erradas.
+
 ## Usuários e papéis
 | Papel | Quem é | O que vê e faz |
 |---|---|---|

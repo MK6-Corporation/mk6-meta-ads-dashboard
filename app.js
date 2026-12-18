@@ -39,6 +39,15 @@ function num(v) {
   const n = parseFloat(s);
   return isFinite(n) ? n : 0;
 }
+/** Valor digitado por uma pessoa no formato brasileiro: "1.500", "1.500,50", "R$ 25,90", "300". */
+function valorBR(v) {
+  let s = String(v == null ? "" : v).replace(/[^\d,.\-]/g, "");
+  if (!s) return null;
+  if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");
+  else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, "");
+  const n = Number(s);
+  return isFinite(n) ? n : null;
+}
 const hasResults = v => !!(v && typeof v === "object" && Array.isArray(v.values) && v.values.length);
 
 /* ---------- Extração dos blocos do MCP (sempre por type, nunca por posição) ---------- */
@@ -119,7 +128,8 @@ async function fetchInsights(mcp, accId, range, fresh, level, inc) {
   return rows.map(r => ({
     date: String(r && r.date_start || ""),
     spend: num(r && r.amount_spent), impr: num(r && r.impressions), clicks: num(r && r.clicks),
-    res: hasResults(r && r.results) ? num(r.results) : (num(r && r.lead) || num(r && r[MSG]))
+    res: hasResults(r && r.results) ? num(r.results) : (num(r && r.lead) || num(r && r[MSG])),
+    name: String(r && (r.name || r.campaign_name) || "")
   })).filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.date));
 }
 
@@ -203,7 +213,7 @@ function makeStandalone(call) {
   const ensure = () => { if (!loading) { loading = load().catch(e => { for (const s of subs) s.e && s.e({ code: "unavailable", message: String(e && e.message || e) }); }); setInterval(() => { if (document.visibilityState === "visible") load().catch(() => {}); }, 60000); } return loading; };
   const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   const docRef = path => ({ id: path.split("/").pop(), path,
-    set: async d => { await call("dbSet", { path, data: d }); docs = { ...(docs || {}), [path]: d }; emit(); },
+    set: async d => { await call("dbSet", { path, data: d }); docs = { ...(docs || {}), [path]: d }; emit(); if (/^(notas|recargas|checks)\//.test(path)) load().catch(() => {}); },
     update: async d => { const cur = docs && docs[path]; if (!cur) throw { code: "unavailable", message: "Registro não encontrado; atualize a página." }; const n = { ...cur, ...d }; await call("dbSet", { path, data: n }); docs = { ...docs, [path]: n }; emit(); },
     delete: async () => { await call("dbDelete", { path }); const n = { ...(docs || {}) }; delete n[path]; docs = n; emit(); } });
   const db = { doc: docRef, collection: c => ({ path: c, doc: id => docRef(c + "/" + (id || rid())),
@@ -242,18 +252,30 @@ function Login({ apiUrl, onOk }) {
 /* ---------- Componentes ---------- */
 const tipStyle = { background: "var(--card)", border: "1px solid var(--line)", borderRadius: 10, color: "var(--ink)", fontSize: 13 };
 
-function Kpis({ t, n }) {
+function Kpis({ t, n, p }) {
+  // p: totais do período anterior (opcional). sentido: 1 = subir é bom, -1 = subir é ruim, 0 = neutro
   const items = [
-    ["Investimento total", brl(t.spend), n ? brl(t.spend / n) + " por dia" : "", true],
-    ["Impressões", int(t.impr), n ? int(t.impr / n) + " por dia" : ""],
-    ["Cliques", int(t.clicks), n ? int(t.clicks / n) + " por dia" : ""],
-    ["CTR", pct(t.ctr), "cliques ÷ impressões"],
-    ["CPC", brl(t.cpc), "custo por clique"],
-    ["Resultados", int(t.res), "leads, conversas e outros"],
-    ["CPL", brl(t.cpl), "custo por resultado"]
+    ["Investimento total", brl(t.spend), n ? brl(t.spend / n) + " por dia" : "", true, "spend", 0],
+    ["Impressões", int(t.impr), n ? int(t.impr / n) + " por dia" : "", false, "impr", 1],
+    ["Cliques", int(t.clicks), n ? int(t.clicks / n) + " por dia" : "", false, "clicks", 1],
+    ["CTR", pct(t.ctr), "cliques ÷ impressões", false, "ctr", 1],
+    ["CPC", brl(t.cpc), "custo por clique", false, "cpc", -1],
+    ["Resultados", int(t.res), "leads, conversas e outros", false, "res", 1],
+    ["CPL", brl(t.cpl), "custo por resultado", false, "cpl", -1]
   ];
-  return html`<div class="kpis">${items.map(([l, v, s, hl]) => html`<div class=${"kpi" + (hl ? " hl" : "")} key=${l}><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`)}</div>`;
+  const dl = (k, dir) => { if (!p) return null; const a = t[k], b = p[k]; if (!ok(a) || !ok(b) || b === 0) return null; const d = (a / b - 1) * 100; if (Math.abs(d) < 0.5) return html`<div class="dl">= período anterior</div>`;
+    const cls = dir === 0 ? "" : (d > 0) === (dir > 0) ? " good" : " bad"; return html`<div class=${"dl" + cls}>${d > 0 ? "▲" : "▼"} ${Math.abs(d).toLocaleString("pt-BR", { maximumFractionDigits: 0 })}% vs período anterior</div>`; };
+  return html`<div class="kpis">${items.map(([l, v, s, hl, k, dir]) => html`<div class=${"kpi" + (hl ? " hl" : "")} key=${l}><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div>${dl(k, dir)}</div>`)}</div>`;
 }
+
+/* ---------- Exportar planilha (CSV que abre no Excel e no Google Sheets) ---------- */
+function downloadCSV(nome, cab, linhas) {
+  const cel = v => { if (typeof v === "number") return isFinite(v) ? v.toLocaleString("pt-BR", { maximumFractionDigits: 2, useGrouping: false }) : ""; const t = String(v == null ? "" : v); return /[;"\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const txt = "\ufeff" + [cab, ...linhas].map(l => l.map(cel).join(";")).join("\r\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([txt], { type: "text/csv;charset=utf-8" }));
+  a.download = nome.replace(/[\\/:*?"<>|]+/g, "_") + ".csv"; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+const CsvBtn = ({ onClick }) => html`<button class="btn sm" onClick=${onClick} title="Baixar planilha (abre no Excel e no Google Sheets)">Exportar planilha</button>`;
 
 function Charts({ daily }) {
   const [mode, setMode] = useState("clicks");
@@ -292,7 +314,8 @@ function Charts({ daily }) {
 
 function DailyTable({ daily, tot }) {
   const rows = [...daily].reverse();
-  return html`<div class="panel"><h2>Detalhamento diário</h2><p class="sub">Soma de todas as campanhas das contas selecionadas, dia a dia</p>
+  const csv = () => downloadCSV("detalhamento-diario", ["Data","Investimento","Impressões","Cliques","CTR %","CPC","Resultados","CPL"], [...daily.map(d => [d.date, d.spend, d.impr, d.clicks, d.ctr, d.cpc, d.res, d.cpl]), ["Total", tot.spend, tot.impr, tot.clicks, tot.ctr, tot.cpc, tot.res, tot.cpl]]);
+  return html`<div class="panel"><div class="ph"><div><h2>Detalhamento diário</h2><p class="sub">Soma de todas as campanhas das contas selecionadas, dia a dia</p></div><${CsvBtn} onClick=${csv} /></div>
     <div class="scroll"><table>
       <thead><tr><th>Data</th><th>Investimento</th><th>Impressões</th><th>Cliques</th><th>CTR</th><th>CPC</th><th>Resultados</th><th>CPL</th></tr></thead>
       <tbody>${rows.map(d => html`<tr key=${d.date}><td>${dLabel(d.date)}</td><td>${brl(d.spend)}</td><td>${int(d.impr)}</td><td>${int(d.clicks)}</td><td>${pct(d.ctr)}</td><td>${brl(d.cpc)}</td><td>${int(d.res)}</td><td>${brl(d.cpl)}</td></tr>`)}</tbody>
@@ -302,15 +325,17 @@ function DailyTable({ daily, tot }) {
 
 function AccountTable({ per }) {
   if (!per.length) return null;
-  return html`<div class="panel"><h2>Por conta</h2><p class="sub">Contas com entrega no período, da que mais investiu para a que menos investiu</p>
+  const csv = () => downloadCSV("por-conta", ["Conta","Cliente","Investimento","Cliques","CTR %","Resultados","CPL"], per.map(a => [a.name, a.cliente || "", a.spend, a.clicks, a.ctr, a.res, a.cpl]));
+  return html`<div class="panel"><div class="ph"><div><h2>Por conta</h2><p class="sub">Contas com entrega no período, da que mais investiu para a que menos investiu</p></div><${CsvBtn} onClick=${csv} /></div>
     <div class="scroll"><table>
       <thead><tr><th>Conta</th><th>Cliente</th><th>Investimento</th><th>Cliques</th><th>CTR</th><th>Resultados</th><th>CPL</th></tr></thead>
       <tbody>${per.map(a => html`<tr key=${a.id}><td class="tl">${a.name}</td><td class="tl">${a.cliente || "—"}</td><td>${brl(a.spend)}</td><td>${int(a.clicks)}</td><td>${pct(a.ctr)}</td><td>${int(a.res)}</td><td>${brl(a.cpl)}</td></tr>`)}</tbody>
     </table></div></div>`;
 }
 
-function Dashboard({ ids, bucket, accMap, prog, preset, clienteNome, scopeLabel, onRefresh, loading }) {
+function Dashboard({ ids, bucket, prevBucket, accMap, prog, preset, clienteNome, scopeLabel, onRefresh, loading, extra }) {
   const ag = useMemo(() => aggregate(ids, bucket, accMap, clienteNome), [ids, bucket, accMap, clienteNome]);
+  const prevTot = useMemo(() => { if (!prevBucket || ids.some(id => !prevBucket[id])) return null; return aggregate(ids, prevBucket, accMap, clienteNome).tot; }, [ids, prevBucket, accMap, clienteNome]);
   const [showErr, setShowErr] = useState(false);
   const { tot, daily } = ag;
   const nDays = daily.length;
@@ -330,7 +355,8 @@ function Dashboard({ ids, bucket, accMap, prog, preset, clienteNome, scopeLabel,
     ${busy ? html`<div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax=${prog.total} aria-valuenow=${prog.done}><i style=${{ width: (100 * prog.done / Math.max(1, prog.total)) + "%" }}></i></div>` : null}
     ${showErr && ag.errs.length ? html`<div class="panel"><h2>Contas que não responderam</h2><div class="scroll"><table><thead><tr><th>Conta</th><th>Motivo</th></tr></thead><tbody>${ag.errs.map((x, i) => html`<tr key=${i}><td class="tl">${x.acc ? x.acc.name : "—"}</td><td class="tl">${errText(x.err)}</td></tr>`)}</tbody></table></div></div>` : null}
     ${allErr ? html`<div class="panel empty"><h3>Não foi possível ler as contas</h3><p>${errText(ag.errs[0].err)}</p><button class="btn red" onClick=${onRefresh} disabled=${loading}>Tentar de novo</button></div>` : html`
-      <${Kpis} t=${tot} n=${nDays} />
+      <${Kpis} t=${tot} n=${nDays} p=${prevTot} />
+      ${extra || null}
       ${daily.length ? html`<${Charts} daily=${daily} /><${DailyTable} daily=${daily} tot=${tot} /><${AccountTable} per=${ag.per} />`
         : html`<div class="panel empty"><h3>${busy ? "Carregando…" : "Nenhuma entrega no período"}</h3><p>${busy ? "Os gráficos aparecem conforme as contas respondem." : "As contas deste filtro não tiveram gasto nem impressões em " + presetName(preset).toLowerCase() + "."}</p></div>`}`}
   </div>`;
@@ -338,7 +364,7 @@ function Dashboard({ ids, bucket, accMap, prog, preset, clienteNome, scopeLabel,
 function per(ag) { return ag.per.length ? ` · ${ag.per.length} com entrega` : ""; }
 
 /* ---------- Cadastro (gestores, clientes, contas) ---------- */
-function Config({ db, dbSt, accounts, gestores, clientes, contas, clienteDe, bmList, readOnly, onWrite, ui, setUi }) {
+function Config({ db, dbSt, accounts, gestores, clientes, contas, clienteDe, bmList, readOnly, onWrite, ui, setUi, openDetail }) {
   const [q, setQ] = useState("");
   const [confirm, setConfirm] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -429,7 +455,7 @@ function Config({ db, dbSt, accounts, gestores, clientes, contas, clienteDe, bmL
         <button class="btn pri" onClick=${addCliente} disabled=${!canWrite || !ui.newCliente.trim()}>Adicionar cliente</button>
       </div>
       ${clientes.length ? html`<div class="scroll"><table class="stack">
-        <thead><tr><th>Cliente</th><th>Gestor</th><th>BM vinculada</th><th>Contas</th><th></th></tr></thead>
+        <thead><tr><th>Cliente</th><th>Gestor</th><th>BM vinculada</th><th>Contas</th><th>Metas e detalhes</th><th></th></tr></thead>
         <tbody>${[...clientes].sort((a, b) => String(a.nome || "").localeCompare(String(b.nome || ""), "pt-BR")).map(c => html`<tr key=${c.id}>
           <td class="tl"><input class="inl" defaultValue=${c.nome || ""} aria-label="Nome do cliente" disabled=${!canWrite} onBlur=${e => rename("clientes", c.id, "nome", e.target.value, c.nome)} onKeyDown=${e => e.key === "Enter" && e.target.blur()} /></td>
           <td class="tl"><select class="inl" value=${c.gestorId || ""} aria-label="Gestor do cliente" disabled=${!canWrite} onChange=${e => onWrite(db.doc("clientes/" + c.id).update({ gestorId: e.target.value || null }))}>
@@ -437,6 +463,7 @@ function Config({ db, dbSt, accounts, gestores, clientes, contas, clienteDe, bmL
           <td class="tl"><select class="inl" value=${c.bmId || ""} aria-label="BM do cliente" disabled=${!canWrite} onChange=${e => onWrite(db.doc("clientes/" + c.id).update({ bmId: e.target.value || null }))}>
             <option value="">Nenhuma</option>${bmList.map(b => html`<option key=${b.id} value=${b.id}>${b.name || b.id}</option>`)}</select></td>
           <td>${int(countByCli[c.id] || 0)}</td>
+          <td><button class="btn sm" onClick=${() => openDetail(c.id)}>${c.metas && Object.values(c.metas).some(v => v) ? "Ver metas" : "Definir metas"}</button></td>
           <td>${confirm === "c" + c.id ? html`<span class="row"><button class="btn sm red" onClick=${() => delCliente(c.id)}>Remover</button><button class="btn sm" onClick=${() => setConfirm(null)}>Cancelar</button></span>`
             : html`<button class="x" title="Remover cliente" aria-label="Remover cliente" disabled=${!canWrite} onClick=${() => setConfirm("c" + c.id)}>×</button>`}</td>
         </tr>`)}</tbody></table></div>` : html`<p class="note">Nenhum cliente ainda. Use o botão acima para criar um cliente para cada BM ou cadastre um manualmente.</p>`}
@@ -466,6 +493,24 @@ const addDays = (s, n) => { const [y, m, d] = s.split("-").map(Number); return i
 const todayISO = () => iso(new Date());
 const fmtMoney = (x, cur) => { if (!ok(x)) return "—"; if (!cur || cur === "BRL") return brl(x); try { return new Intl.NumberFormat("pt-BR", { style: "currency", currency: cur }).format(x); } catch (e) { return brl(x); } };
 const DIAS = ["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
+const monthStart = T => T.slice(0, 8) + "01";
+/** Metas do mês do cliente: projeção pelo ritmo até ontem. */
+function metasDo(c, sMes, rMes, cpl7, T) {
+  const m = c && c.metas || {}; const cplMax = num(m.cplMax), leadsMes = num(m.leadsMes), verbaMes = num(m.verbaMes);
+  if (!(cplMax > 0 || leadsMes > 0 || verbaMes > 0)) return null;
+  const dia = Number(T.slice(8)), [y, mo] = T.split("-").map(Number), diasMes = new Date(y, mo, 0).getDate(), passados = dia - 1;
+  const projS = passados >= 1 ? sMes / passados * diasMes : null, projL = passados >= 1 ? rMes / passados * diasMes : null;
+  const alerts = [];
+  if (cplMax > 0 && ok(cpl7) && cpl7 > cplMax) alerts.push({ lvl: 1, txt: "CPL de 7 dias " + brl(cpl7) + " acima da meta de " + brl(cplMax) });
+  if (passados >= 4) {
+    if (verbaMes > 0 && projS > 1.1 * verbaMes) alerts.push({ lvl: 1, txt: "Verba do mês vai estourar: projeção " + brl(projS) + " de " + brl(verbaMes) });
+    else if (verbaMes > 0 && projS < 0.85 * verbaMes) alerts.push({ lvl: 1, txt: "Gastando abaixo do ritmo da verba: projeção " + brl(projS) + " de " + brl(verbaMes) });
+    if (leadsMes > 0 && projL < 0.85 * leadsMes) alerts.push({ lvl: 1, txt: "Leads abaixo da meta do mês: projeção " + int(projL) + " de " + int(leadsMes) });
+  }
+  return { cplMax, leadsMes, verbaMes, sMes, rMes, projS, projL, alerts };
+}
+const Meter = ({ label, v, meta, proj, money }) => { const f = money ? brl : int; const p = meta > 0 ? Math.min(100, 100 * v / meta) : 0; const pp = meta > 0 && ok(proj) ? Math.min(100, 100 * proj / meta) : null;
+  return html`<div class="meter"><div class="mt"><span>${label}</span><span><b>${f(v)}</b> de ${f(meta)}${ok(proj) ? html` · projeção ${f(proj)}` : null}</span></div><div class="mb"><i style=${{ width: p + "%" }}></i>${pp != null ? html`<em style=${{ left: pp + "%" }}></em>` : null}</div></div>`; };
 
 function analyzeAccount(a, entry, saldoEntry, saldoInfo, T) {
   const alerts = []; const add = (lvl, txt) => alerts.push({ lvl, txt });
@@ -481,7 +526,9 @@ function analyzeAccount(a, entry, saldoEntry, saldoInfo, T) {
   const t = day(T), y = day(addDays(T, -1));
   let spend7 = 0, res7 = 0, active = 0;
   for (let i = 1; i <= 7; i++) { const d = day(addDays(T, -i)); spend7 += d.spend; res7 += d.res; if (i > 1 && d.spend > 0) active++; }
-  Object.assign(out, { spendT: t.spend, resT: t.res, cplT: div(t.spend, t.res), spend7, res7, cpl7: div(spend7, res7), avgDaily: spend7 / 7, spendY: y.spend });
+  const mes = T.slice(0, 8) + "01"; let sMes = 0, rMes = 0;
+  for (const [k, v] of Object.entries(by)) if (k >= mes && k < T) { sMes += v.spend; rMes += v.res; }
+  Object.assign(out, { spendT: t.spend, resT: t.res, cplT: div(t.spend, t.res), spend7, res7, cpl7: div(spend7, res7), avgDaily: spend7 / 7, spendY: y.spend, sMes, rMes });
   // Saldo informado pelo gestor
   const saldoAlert = () => {
     out.saldoDias = out.avgDaily > 0 ? out.saldo / out.avgDaily : null;
@@ -507,7 +554,7 @@ function analyzeAccount(a, entry, saldoEntry, saldoInfo, T) {
 }
 
 function Today({ ctx }) {
-  const { gestores, gestorSel, setGestorSel, lockGestor, clientes, accounts, clienteDe, todayBucket, saldoBucket, contas, T, prog, onSaveSaldo, canWrite, goConfig, lastAt } = ctx;
+  const { gestores, gestorSel, setGestorSel, lockGestor, clientes, accounts, clienteDe, todayBucket, saldoBucket, contas, T, prog, onSaveSaldo, canWrite, goConfig, lastAt, notas, checks, onCheck, openDetail } = ctx;
   const [only, setOnly] = useState(false);
   const [editing, setEditing] = useState(null);
   const [val, setVal] = useState("");
@@ -518,8 +565,12 @@ function Today({ ctx }) {
     const cur = accs.length && accs.every(a => a.currency === accs[0].currency) ? accs[0].currency : "BRL";
     const sum = k => an.reduce((s, x) => s + (x.acc.currency === cur && ok(x[k]) ? x[k] : 0), 0);
     const spendT = sum("spendT"), resT = sum("resT"), spend7 = sum("spend7"), res7 = sum("res7");
-    const lvl = Math.max(0, ...an.flatMap(x => x.alerts.map(y => y.lvl)));
-    return { c, accs, an, cur, spendT, resT, spend7, res7, cplT: div(spendT, resT), cpl7: div(spend7, res7), lvl, loading: an.some(x => x.loading) };
+    const loading = an.some(x => x.loading);
+    const mt = loading ? null : metasDo(c, sum("sMes"), sum("rMes"), div(spend7, res7), T);
+    const extra = mt ? mt.alerts : [];
+    const lvl = Math.max(0, ...an.flatMap(x => x.alerts.map(y => y.lvl)), ...extra.map(y => y.lvl));
+    const nota = (notas || []).filter(n => n.clienteId === c.id).sort((a, b) => (b.em || 0) - (a.em || 0))[0];
+    return { c, accs, an, cur, spendT, resT, spend7, res7, cplT: div(spendT, resT), cpl7: div(spend7, res7), lvl, loading, mt, extra, nota };
   }).sort((a, b) => b.lvl - a.lvl || b.spendT - a.spendT || String(a.c.nome).localeCompare(String(b.c.nome), "pt-BR"));
   const nAtt = cards.filter(x => x.lvl > 0).length;
   const allAlerts = cards.flatMap(x => x.an.flatMap(y => y.alerts));
@@ -533,7 +584,7 @@ function Today({ ctx }) {
   const gNome = (gestores.find(g => g.id === gestorSel) || {}).nome || "";
   const busy = !!prog;
   const saveSaldo = async a => {
-    const v = num(val); if (!ok(v) || !String(val).trim()) return;
+    const v = valorBR(val); if (!ok(v)) return;
     const x = cards.flatMap(c => c.an).find(z => z.acc.id === a.id);
     await onSaveSaldo(a, { valor: v, dia: T, gastoNoDia: x && ok(x.spendT) ? x.spendT : 0, em: Date.now() });
     setEditing(null); setVal("");
@@ -544,6 +595,10 @@ function Today({ ctx }) {
       <option value="">Escolha seu nome</option>${gestores.map(g => html`<option key=${g.id} value=${g.id}>${g.nome}</option>`)}</select></label>`;
   if (lockGestor && !gestorSel) return html`<div class="panel empty" style=${{ marginTop: 22 }}><h3>Seu usuário ainda não está ligado a um gestor</h3><p>Peça a um administrador para ligar seu usuário ao seu nome de gestor.</p></div>`;
   if (!gestores.length) return html`<div class="panel empty" style=${{ marginTop: 22 }}><h3>${lockGestor ? "Você ainda não tem clientes" : "Cadastre os gestores primeiro"}</h3><p>Crie os gestores e indique o gestor de cada cliente.</p><button class="btn red" onClick=${goConfig}>Ir para Clientes e contas</button></div>`;
+  const chk = (checks || {})[gestorSel + "_" + T];
+  const hm = t => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const checkBar = html`<div class=${"chk" + (chk ? " done" : "")}>${chk ? html`<span>✓ Contas conferidas hoje${chk.em ? " às " + hm(chk.em) : ""}${chk.autor ? " por " + chk.autor : ""}</span>`
+    : html`<span>Depois de olhar todos os clientes, marque a conferência do dia.</span><button class="btn sm red" disabled=${!canWrite} onClick=${() => onCheck(gestorSel)}>Marcar contas de hoje como conferidas</button>`}</div>`;
   if (!gestorSel) return html`<div class="hero">${picker}<h1 style=${{ marginTop: 18 }}>Bom dia! Quem está olhando as contas hoje?</h1><p>Escolha seu nome para ver só os seus clientes. Dica: salve o link desta tela depois de escolher, ele já abre no seu nome.</p></div>`;
 
   return html`<div>
@@ -553,6 +608,7 @@ function Today({ ctx }) {
       <p>Hoje, ${dow} ${dLabel(T)}${lastAt ? " · atualizado às " + lastAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : ""}</p>
     </section>
     ${busy ? html`<div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax=${prog.total} aria-valuenow=${prog.done}><i style=${{ width: (100 * prog.done / Math.max(1, prog.total)) + "%" }}></i></div>` : null}
+    ${cards.length ? checkBar : null}
     ${cards.length ? html`<div class="kpis">
       <div class=${"kpi" + (zerou ? " crit" : "")}><div class="l">Saldo zerado ou conta parada</div><div class="v">${int(zerou)}</div><div class="s">${zerou === 1 ? "cliente" : "clientes"}</div></div>
       <div class=${"kpi" + (acabando ? " warn" : "")}><div class="l">Saldo acabando</div><div class="v">${int(acabando)}</div><div class="s">até 3 dias de verba</div></div>
@@ -575,18 +631,337 @@ function Today({ ctx }) {
           <div><div class="l">CPL médio 7d</div><div class="v">${x.loading ? "…" : fmtMoney(x.cpl7, x.cur)}</div><div class="dl">${int(x.res7)} leads</div></div>
         </div>
         <p class="ccs">Gasto hoje ${fmtMoney(x.spendT, x.cur)} · média ${fmtMoney(x.spend7 / 7, x.cur)} por dia</p>
-        ${x.an.flatMap(z => z.alerts).length ? html`<ul class="al">${x.an.flatMap((z, i) => z.alerts.map((a, j) => html`<li key=${i + "-" + j} class=${a.lvl === 2 ? "c" : "w"}>${a.txt}${x.accs.length > 1 ? html` <span class="tag">${z.acc.name}</span>` : null}</li>`))}</ul>` : null}
+        ${x.an.flatMap(z => z.alerts).length || x.extra.length ? html`<ul class="al">${x.an.flatMap((z, i) => z.alerts.map((a, j) => html`<li key=${i + "-" + j} class=${a.lvl === 2 ? "c" : "w"}>${a.txt}${x.accs.length > 1 ? html` <span class="tag">${z.acc.name}</span>` : null}</li>`))}${x.extra.map((a, j) => html`<li key=${"m" + j} class="w">${a.txt}</li>`)}</ul>` : null}
+        ${x.mt ? html`<div class="metas"><div class="l">Metas do mês</div>
+          ${x.mt.leadsMes > 0 ? html`<${Meter} label="Leads" v=${x.mt.rMes} meta=${x.mt.leadsMes} proj=${x.mt.projL} />` : null}
+          ${x.mt.verbaMes > 0 ? html`<${Meter} label="Verba" v=${x.mt.sMes} meta=${x.mt.verbaMes} proj=${x.mt.projS} money=${true} />` : null}
+          ${x.mt.cplMax > 0 ? html`<div class="mt"><span>CPL 7 dias</span><span><b class=${ok(x.cpl7) && x.cpl7 > x.mt.cplMax ? "bad" : "good"}>${brl(x.cpl7)}</b> · máximo ${brl(x.mt.cplMax)}</span></div>` : null}
+        </div>` : null}
+        ${x.nota ? html`<p class="nota">📝 ${String(x.nota.texto || "").slice(0, 140)}${String(x.nota.texto || "").length > 140 ? "…" : ""} <span class="note">— ${x.nota.autor || ""}</span></p>` : null}
         <div class="sl">${x.an.map(z => { const s = contas[z.acc.id] && contas[z.acc.id].saldo; const ed = editing === z.acc.id;
           return html`<div class="slr" key=${z.acc.id}>
             <div><div class="l">${z.saldoMeta ? "Saldo na Meta" : "Saldo"}${x.accs.length > 1 ? " · " + z.acc.name : ""}</div>
-              <div class="sv">${z.saldo != null ? html`${fmtMoney(z.saldo, z.acc.currency)} <span class="note">${z.saldoDias != null && z.saldo > 0 ? "≈ " + (z.saldoDias < 1 ? "menos de 1 dia" : Math.floor(z.saldoDias) + (Math.floor(z.saldoDias) === 1 ? " dia" : " dias")) : ""}</span>`
+              <div class="sv">${z.saldo != null ? html`${fmtMoney(z.saldo, z.acc.currency)} <span class="note">${z.saldoDias != null && z.saldo > 0 ? "≈ " + (z.saldoDias < 1 ? "menos de 1 dia" : Math.floor(z.saldoDias) + (Math.floor(z.saldoDias) === 1 ? " dia" : " dias")) + " · recarregar até " + dLabel(addDays(T, Math.max(0, Math.floor(z.saldoDias) - 1))) : ""}</span>`
                 : z.saldoLoading ? "calculando…" : s ? "—" : html`<span class="note">não informado</span>`}</div>
               ${z.saldoMeta ? html`<div class="note">Lido direto da conta</div>` : s && s.dia ? html`<div class="note">Informado ${fmtMoney(num(s.valor), z.acc.currency)} em ${dLabel(s.dia)}</div>` : null}</div>
             ${z.saldoMeta ? null : ed ? html`<div class="row"><input id=${"saldo-" + z.acc.id} inputmode="decimal" placeholder="Saldo atual em R$" value=${val} onInput=${e => setVal(e.target.value)} onKeyDown=${e => e.key === "Enter" && saveSaldo(z.acc)} aria-label="Saldo atual da conta" /><button class="btn sm red" onClick=${() => saveSaldo(z.acc)}>Salvar</button><button class="btn sm" onClick=${() => setEditing(null)}>Cancelar</button></div>`
               : html`<button class="btn sm" disabled=${!canWrite || !z.acc.usable} onClick=${() => { setEditing(z.acc.id); setVal(""); }}>${s ? "Atualizar saldo" : "Informar saldo"}</button>`}
           </div>`; })}</div>` : html`<p class="note">Nenhuma conta de anúncio vinculada a este cliente.</p>`}
+        <div class="ccf"><button class="btn sm" onClick=${() => openDetail(x.c.id)}>Detalhes, campanhas e anotações</button></div>
       </article>`; })}</div>
     ${cards.length ? html`<p class="note" style=${{ marginTop: 14 }}>"Zerou" vem do saldo lido na Meta (quando ela informa), de pagamento pendente, conta desativada, conta que parou de veicular ou do saldo que você informou menos o que já foi gasto desde então.</p>` : null}
+  </div>`;
+}
+
+/* ---------- Período anterior (para comparar) ---------- */
+function prevRange(preset, T) {
+  const m = /^last_(\d+)d$/.exec(preset);
+  if (m) { const n = Number(m[1]); return { since: addDays(T, -2 * n), until: addDays(T, -n - 1) }; }
+  const [y, mo, d] = T.split("-").map(Number);
+  if (preset === "this_month") { const ini = iso(new Date(y, mo - 2, 1)); const fimMes = new Date(y, mo - 1, 0).getDate(); return { since: ini, until: iso(new Date(y, mo - 2, Math.min(d, fimMes))) }; }
+  if (preset === "last_month") return { since: iso(new Date(y, mo - 3, 1)), until: iso(new Date(y, mo - 2, 0)) };
+  return null;
+}
+const RANGES = [["last_7d","Últimos 7 dias"],["last_30d","Últimos 30 dias"],["this_month","Este mês"],["last_month","Mês passado"]];
+
+/* ---------- Ranking de gestores (administradores) ---------- */
+function GestorRank({ ids, bucket, prevBucket, accMap, clientes, clienteDe, gestores }) {
+  const rows = useMemo(() => {
+    const m = new Map(); const get = gid => { if (!m.has(gid)) m.set(gid, { gid, nome: gid ? ((gestores.find(g => g.id === gid) || {}).nome || "—") : "Sem gestor", cli: new Set(), spend: 0, res: 0, clicks: 0, impr: 0, pSpend: 0, pRes: 0 }); return m.get(gid); };
+    for (const id of ids) {
+      const a = accMap.get(id); if (!a || a.currency !== "BRL") continue;
+      const cid = clienteDe(a); const c = clientes.find(x => x.id === cid); const r = get(c && c.gestorId || "");
+      if (cid) r.cli.add(cid);
+      for (const x of ((bucket[id] || {}).rows || [])) { r.spend += x.spend; r.res += x.res; r.clicks += x.clicks; r.impr += x.impr; }
+      for (const x of (((prevBucket || {})[id] || {}).rows || [])) { r.pSpend += x.spend; r.pRes += x.res; }
+    }
+    return [...m.values()].filter(r => r.spend > 0 || r.cli.size).map(r => ({ ...r, cpl: div(r.spend, r.res), pCpl: div(r.pSpend, r.pRes) })).sort((a, b) => b.res - a.res || b.spend - a.spend);
+  }, [ids, bucket, prevBucket, accMap, clientes, clienteDe, gestores]);
+  if (rows.length < 2) return null;
+  const d = (a, b) => ok(a) && ok(b) && b > 0 ? (a / b - 1) * 100 : null;
+  const csv = () => downloadCSV("ranking-gestores", ["Gestor","Clientes","Investimento","Resultados","CPL","CPL período anterior"], rows.map(r => [r.nome, r.cli.size, r.spend, r.res, r.cpl, r.pCpl]));
+  return html`<div class="panel"><div class="ph"><div><h2>Ranking de gestores</h2><p class="sub">Resultados da carteira de cada gestor no período (contas em R$). Visível só para administradores.</p></div><${CsvBtn} onClick=${csv} /></div>
+    <div class="scroll"><table class="stack"><thead><tr><th>Gestor</th><th>Clientes</th><th>Investimento</th><th>Resultados</th><th>CPL</th><th>CPL vs anterior</th></tr></thead>
+    <tbody>${rows.map((r, i) => { const x = d(r.cpl, r.pCpl); return html`<tr key=${r.gid || "none"}><td class="tl"><b>${i + 1}º</b> ${r.nome}</td><td>${int(r.cli.size)}</td><td>${brl(r.spend)}</td><td>${int(r.res)}</td><td>${brl(r.cpl)}</td><td class=${x == null ? "" : x > 5 ? "bad" : x < -5 ? "good" : ""}>${x == null ? "—" : (x > 0 ? "▲ " : "▼ ") + Math.abs(Math.round(x)) + "%"}</td></tr>`; })}</tbody></table></div></div>`;
+}
+
+/* ---------- Relatório do cliente (PDF e link) ---------- */
+function ReportSheet({ data, fixed }) {
+  const daily = (data.daily || []).map(d => { const c = div(d.clicks, d.impr); return { ...d, label: dLabel(d.date), ctr: c == null ? null : c * 100, cpl: div(d.spend, d.res) }; });
+  const t = daily.reduce((s, d) => ({ spend: s.spend + d.spend, impr: s.impr + d.impr, clicks: s.clicks + d.clicks, res: s.res + d.res }), { spend: 0, impr: 0, clicks: 0, res: 0 });
+  const ctr = div(t.clicks, t.impr), m = (x) => fmtMoney(x, data.moeda || "BRL");
+  const kp = [["Investimento", m(t.spend)], ["Resultados", int(t.res)], ["Custo por resultado", m(div(t.spend, t.res))], ["Impressões", int(t.impr)], ["Cliques", int(t.clicks)], ["CTR", pct(ctr == null ? null : ctr * 100)]];
+  const chart = html`<${LineChart} width=${fixed ? 680 : undefined} height=${fixed ? 220 : undefined} data=${daily} margin=${{ top: 8, right: 4, left: 0, bottom: 0 }}>
+      <${CartesianGrid} strokeDasharray="3 3" vertical=${false} />
+      <${XAxis} dataKey="label" tickLine=${false} axisLine=${false} minTickGap=${12} fontSize=${11} />
+      <${YAxis} yAxisId="l" tickLine=${false} axisLine=${false} fontSize=${11} width=${60} tickFormatter=${v => "R$" + intF.format(v)} />
+      <${YAxis} yAxisId="r" orientation="right" tickLine=${false} axisLine=${false} fontSize=${11} width=${30} allowDecimals=${false} />
+      <${Legend} wrapperStyle=${{ fontSize: 12 }} />
+      <${Line} yAxisId="l" type="monotone" dataKey="spend" name="Investimento" stroke="#e3122c" strokeWidth=${2.5} dot=${false} isAnimationActive=${!fixed} />
+      <${Line} yAxisId="r" type="monotone" dataKey="res" name="Resultados" stroke="#3d6bf0" strokeWidth=${2.5} dot=${false} isAnimationActive=${!fixed} />
+    </${LineChart}>`;
+  return html`<div class="rsheet">
+    <div class="rhead"><img src="logo-mk6.png" alt="MK6" width="94" height="32" /><div><div class="rk">Relatório de resultados</div><div class="rp">${data.periodo || ""}</div></div></div>
+    <h1 class="rt">${data.cliente || "Cliente"}</h1>
+    <div class="rkpis">${kp.map(([l, v]) => html`<div key=${l}><div class="l">${l}</div><div class="v">${v}</div></div>`)}</div>
+    ${data.metas && (num(data.metas.leadsMes) > 0 || num(data.metas.cplMax) > 0) ? html`<p class="rmeta">Metas combinadas: ${num(data.metas.leadsMes) > 0 ? int(num(data.metas.leadsMes)) + " resultados por mês" : ""}${num(data.metas.leadsMes) > 0 && num(data.metas.cplMax) > 0 ? " · " : ""}${num(data.metas.cplMax) > 0 ? "custo por resultado até " + m(num(data.metas.cplMax)) : ""}</p>` : null}
+    ${daily.length ? html`<h2>Evolução diária</h2><div class="rchart">${fixed ? chart : html`<${ResponsiveContainer} width="100%" height=${240}>${chart}</${ResponsiveContainer}>`}</div>` : html`<p class="note">Sem veiculação no período.</p>`}
+    ${(data.campanhas || []).length ? html`<h2>Campanhas</h2><div class="rscroll"><table class="rtab"><thead><tr><th>Campanha</th><th>Investimento</th><th>Resultados</th><th>Custo por resultado</th></tr></thead>
+      <tbody>${data.campanhas.map((c, i) => html`<tr key=${i}><td class="tl">${c.name}</td><td>${m(c.spend)}</td><td>${int(c.res)}</td><td>${m(div(c.spend, c.res))}</td></tr>`)}</tbody></table></div>` : null}
+    ${daily.length ? html`<h2>Dia a dia</h2><div class="rscroll"><table class="rtab"><thead><tr><th>Data</th><th>Investimento</th><th>Cliques</th><th>Resultados</th><th>Custo por resultado</th></tr></thead>
+      <tbody>${[...daily].reverse().map(d => html`<tr key=${d.date}><td>${dLabel(d.date)}</td><td>${m(d.spend)}</td><td>${int(d.clicks)}</td><td>${int(d.res)}</td><td>${m(d.cpl)}</td></tr>`)}</tbody></table></div>` : null}
+    <p class="rfoot">Gerado em ${new Date(data.geradoEm || Date.now()).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })} · MK6 · Dados da Meta Ads. Resultados = leads de formulário e conversas iniciadas.</p>
+  </div>`;
+}
+function PrintLayer({ data, onDone }) {
+  useEffect(() => {
+    document.body.classList.add("printing");
+    const end = () => { document.body.classList.remove("printing"); onDone(); };
+    addEventListener("afterprint", end, { once: true });
+    const t = setTimeout(() => window.print(), 350);
+    return () => { clearTimeout(t); removeEventListener("afterprint", end); document.body.classList.remove("printing"); };
+  }, []);
+  return ReactDOM.createPortal(html`<div class="rprint"><${ReportSheet} data=${data} fixed=${true} /></div>`, document.body);
+}
+/** Página aberta pelo cliente com o link de relatório (sem login). */
+function PublicReport({ apiUrl, r }) {
+  const [preset, setPreset] = useState("last_7d");
+  const [st, setSt] = useState({ busy: true });
+  useEffect(() => { let live = true; setSt(s => ({ ...s, busy: true, err: "" }));
+    apiCaller(apiUrl, () => null)("publicReport", { r, preset }).then(d => live && setSt({ data: d }), e => live && setSt({ err: errText(e) }));
+    return () => { live = false; }; }, [preset]);
+  const data = st.data && { ...st.data, periodo: (RANGES.find(x => x[0] === preset) || [, ""])[1] };
+  return html`<div class="pub">
+    <div class="pubbar noprint"><label>Período <select value=${preset} onChange=${e => setPreset(e.target.value)}>${RANGES.map(([v, l]) => html`<option key=${v} value=${v}>${l}</option>`)}</select></label>
+      <button class="btn red" disabled=${!data} onClick=${() => window.print()}>Salvar em PDF</button></div>
+    ${st.err ? html`<div class="panel empty"><h3>Não foi possível abrir o relatório</h3><p>${st.err}</p></div>` : !data ? html`<div class="panel empty"><h3><span class="spin"></span> Carregando o relatório…</h3></div>`
+      : html`<${ReportSheet} data=${data} />`}
+  </div>`;
+}
+
+/* ---------- Detalhes do cliente ---------- */
+function ClientDetail({ cliente, ctx, onClose }) {
+  const { mcp, db, accounts, notas, recargas, contas, canWrite, isAdmin, onWrite, onPrint, T } = ctx;
+  const [aba, setAba] = useState("desempenho");
+  const [range, setRange] = useState("last_7d");
+  const [perf, setPerf] = useState({});
+  const [adsD, setAdsD] = useState({});
+  const [histD, setHistD] = useState({});
+  const [txt, setTxt] = useState("");
+  const [rec, setRec] = useState({ conta: accounts[0] ? accounts[0].id : "", valor: "", dia: T });
+  const [metas, setMetas] = useState({ cplMax: "", leadsMes: "", verbaMes: "", ...Object.fromEntries(Object.entries(cliente.metas || {}).map(([k, v]) => [k, v == null ? "" : String(v).replace(".", ",")])) });
+  const [link, setLink] = useState({});
+  const [msg, setMsg] = useState("");
+  const usable = accounts.filter(a => a.usable);
+  const cur = usable.length && usable.every(a => a.currency === usable[0].currency) ? usable[0].currency : "BRL";
+  const money = x => fmtMoney(x, cur);
+  const rName = (RANGES.find(x => x[0] === range) || [, ""])[1];
+
+  useEffect(() => { const k = range; if (perf[k] || !mcp) return; let live = true;
+    (async () => { const rows = [], errs = [];
+      await Promise.all(usable.filter(a => a.currency === cur).map(async a => { try { rows.push(...await fetchInsights(mcp, a.id, range, false)); } catch (e) { errs.push(errText(e)); } }));
+      if (live) setPerf(p => ({ ...p, [k]: { rows, errs } })); })();
+    return () => { live = false; }; }, [range, mcp]);
+  const P = perf[range];
+  const agg = useMemo(() => { if (!P) return null;
+    const days = new Map(), camps = new Map();
+    for (const r of P.rows) { const d = days.get(r.date) || { date: r.date, spend: 0, impr: 0, clicks: 0, res: 0 }; d.spend += r.spend; d.impr += r.impr; d.clicks += r.clicks; d.res += r.res; days.set(r.date, d);
+      const k = r.name || "Campanha"; const c = camps.get(k) || { name: k, spend: 0, impr: 0, clicks: 0, res: 0 }; c.spend += r.spend; c.impr += r.impr; c.clicks += r.clicks; c.res += r.res; camps.set(k, c); }
+    const daily = [...days.values()].sort((a, b) => a.date < b.date ? -1 : 1);
+    const en = d => { const c = div(d.clicks, d.impr); return { ...d, ctr: c == null ? null : c * 100, cpc: div(d.spend, d.clicks), cpl: div(d.spend, d.res) }; };
+    const tot = en(daily.reduce((s, d) => ({ spend: s.spend + d.spend, impr: s.impr + d.impr, clicks: s.clicks + d.clicks, res: s.res + d.res }), { spend: 0, impr: 0, clicks: 0, res: 0 }));
+    return { daily, tot, camps: [...camps.values()].filter(c => c.spend > 0 || c.impr > 0).map(en).sort((a, b) => b.spend - a.spend) };
+  }, [P]);
+
+  useEffect(() => { if (aba !== "anuncios" || !STANDALONE || adsD[range]) return; let live = true;
+    (async () => { const ads = [], iss = [], errs = [];
+      await Promise.all(usable.map(async a => {
+        try { const p = await callAds(mcp, "mk6_ads", { ad_account_id: a.id, date_preset: range }); for (const x of p) ads.push(...((x && x.ads) || []).map(z => ({ ...z, conta: a.name }))); } catch (e) { errs.push(errText(e)); }
+        try { const p = await callAds(mcp, "mk6_issues", { ad_account_id: a.id }); for (const x of p) iss.push(...((x && x.issues) || []).map(z => ({ ...z, conta: a.name }))); } catch (e) {}
+      }));
+      if (live) setAdsD(d => ({ ...d, [range]: { ads: ads.sort((a, b) => b.spend - a.spend), iss, errs } })); })();
+    return () => { live = false; }; }, [aba, range]);
+  useEffect(() => { if (aba !== "historico" || !STANDALONE || histD.list) return; let live = true;
+    (async () => { const list = [], errs = [];
+      await Promise.all(usable.map(async a => { try { const p = await callAds(mcp, "mk6_activity", { ad_account_id: a.id }); for (const x of p) list.push(...((x && x.activities) || []).map(z => ({ ...z, conta: a.name }))); } catch (e) { errs.push(errText(e)); } }));
+      if (live) setHistD({ list: list.sort((a, b) => String(b.em).localeCompare(String(a.em))), errs }); })();
+    return () => { live = false; }; }, [aba]);
+
+  const minhas = notas.filter(n => n.clienteId === cliente.id).sort((a, b) => (b.em || 0) - (a.em || 0));
+  const accIds = new Set(accounts.map(a => a.id));
+  const recs = recargas.filter(r => accIds.has(r.contaId)).sort((a, b) => String(b.dia).localeCompare(String(a.dia)) || (b.em || 0) - (a.em || 0));
+  const meLogin = STANDALONE && STANDALONE.user ? STANDALONE.user.login : null;
+  const canDel = x => canWrite && (isAdmin || (meLogin && x.autorLogin === meLogin));
+  const addNota = async () => { const t = txt.trim(); if (!t || !canWrite) return; await onWrite(db.collection("notas").doc().set({ clienteId: cliente.id, texto: t.slice(0, 1000), em: Date.now() })); setTxt(""); };
+  const addRec = async () => { const v = valorBR(rec.valor); if (!ok(v) || v <= 0 || !rec.conta || !/^\d{4}-\d{2}-\d{2}$/.test(rec.dia) || !canWrite) return;
+    await onWrite(db.collection("recargas").doc().set({ contaId: rec.conta, clienteId: cliente.id, valor: v, dia: rec.dia, em: Date.now() })); setRec({ ...rec, valor: "" }); };
+  const saveMetas = async () => { const o = {}; for (const k of ["cplMax", "leadsMes", "verbaMes"]) { const v = valorBR(metas[k]); o[k] = ok(v) && v > 0 ? v : null; }
+    await onWrite(db.doc("clientes/" + cliente.id).update({ metas: o })); setMsg("Metas salvas."); };
+  const getLink = async renovar => { setLink({ busy: true }); try { const d = await STANDALONE.call("reportLink", { clienteId: cliente.id, renovar }); setLink({ url: location.origin + location.pathname + "?r=" + encodeURIComponent(d.token) }); } catch (e) { setLink({ err: errText(e) }); } };
+  const pdf = () => agg && onPrint({ cliente: cliente.nome, periodo: rName, moeda: cur, daily: agg.daily, campanhas: agg.camps.slice(0, 15), metas: cliente.metas, geradoEm: Date.now() });
+  // Intervalo médio entre recargas por conta
+  const prevRec = useMemo(() => { const o = {}; for (const a of accounts) { const l = recs.filter(r => r.contaId === a.id).map(r => r.dia).sort(); if (l.length >= 2) { const [y1, m1, d1] = l[0].split("-").map(Number), [y2, m2, d2] = l[l.length - 1].split("-").map(Number);
+    const dias = (Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 864e5 / (l.length - 1); o[a.id] = { dias, prox: addDays(l[l.length - 1], Math.round(dias)) }; } } return o; }, [recs, accounts]);
+
+  const abas = [["desempenho", "Desempenho"], ...(STANDALONE ? [["anuncios", "Anúncios"]] : []), ["notas", "Anotações" + (minhas.length ? " (" + minhas.length + ")" : "")], ["recargas", "Recargas"], ...(STANDALONE ? [["historico", "Histórico"]] : []), ["metas", "Metas"]];
+  const AD = adsD[range];
+  return html`<div class="dmodal" role="dialog" aria-modal="true" aria-label=${"Detalhes de " + (cliente.nome || "cliente")} onClick=${e => e.target === e.currentTarget && onClose()}>
+    <div class="dbox">
+      <div class="dhead"><div><div class="l">Cliente</div><h2>${cliente.nome || "Cliente"}</h2><p class="sub">${accounts.length} ${accounts.length === 1 ? "conta" : "contas"} de anúncio</p></div><button class="x" aria-label="Fechar" onClick=${onClose}>×</button></div>
+      <div class="seg dtabs" role="tablist">${abas.map(([k, l]) => html`<button key=${k} role="tab" aria-pressed=${aba === k} onClick=${() => setAba(k)}>${l}</button>`)}</div>
+      ${aba === "desempenho" || aba === "anuncios" ? html`<div class="row" style=${{ margin: "12px 0" }}><label class="gsel">Período <select value=${range} onChange=${e => setRange(e.target.value)}>${RANGES.map(([v, l]) => html`<option key=${v} value=${v}>${l}</option>`)}</select></label></div>` : null}
+
+      ${aba === "desempenho" ? html`<div>
+        ${!agg ? html`<p class="note"><span class="spin"></span> Buscando na Meta…</p>` : html`
+          ${P.errs.length ? html`<p class="lerr">${P.errs[0]}</p>` : null}
+          <${Kpis} t=${agg.tot} n=${agg.daily.length} />
+          <div class="row" style=${{ margin: "4px 0 14px" }}>
+            <button class="btn red" onClick=${pdf}>Gerar relatório em PDF</button>
+            ${STANDALONE ? html`<button class="btn" onClick=${() => getLink(false)} disabled=${link.busy}>Link de relatório para o cliente</button>` : null}
+          </div>
+          ${link.url ? html`<div class="linkbox"><input readonly value=${link.url} onFocus=${e => e.target.select()} aria-label="Link do relatório" />
+            <button class="btn sm" onClick=${() => { navigator.clipboard && navigator.clipboard.writeText(link.url); setMsg("Link copiado."); }}>Copiar</button>
+            <a class="btn sm" target="_blank" rel="noopener" href=${"https://wa.me/?text=" + encodeURIComponent("Seu relatório de resultados MK6: " + link.url)}>Enviar no WhatsApp</a>
+            ${isAdmin ? html`<button class="btn sm" onClick=${() => getLink(true)}>Gerar novo (desativa o anterior)</button>` : null}
+            <p class="note">O cliente vê só os números dele, sem login e sem acesso ao resto do painel.</p></div>` : link.err ? html`<p class="lerr">${link.err}</p>` : null}
+          ${msg ? html`<p class="note okm">${msg}</p>` : null}
+          <div class="panel" style=${{ boxShadow: "none" }}><div class="ph"><div><h2>Campanhas</h2><p class="sub">${rName}, da que mais investiu para a que menos investiu</p></div>
+            <${CsvBtn} onClick=${() => downloadCSV("campanhas-" + (cliente.nome || "cliente"), ["Campanha","Investimento","Impressões","Cliques","CTR %","CPC","Resultados","CPL"], agg.camps.map(c => [c.name, c.spend, c.impr, c.clicks, c.ctr, c.cpc, c.res, c.cpl]))} /></div>
+            ${agg.camps.length ? html`<div class="scroll"><table class="stack"><thead><tr><th>Campanha</th><th>Investimento</th><th>Cliques</th><th>CTR</th><th>Resultados</th><th>CPL</th></tr></thead>
+              <tbody>${agg.camps.map((c, i) => html`<tr key=${i}><td class="tl">${c.name}</td><td>${money(c.spend)}</td><td>${int(c.clicks)}</td><td>${pct(c.ctr)}</td><td>${int(c.res)}</td><td>${money(c.cpl)}</td></tr>`)}</tbody></table></div>` : html`<p class="note">Nenhuma campanha com entrega no período.</p>`}
+          </div>`}
+      </div>` : null}
+
+      ${aba === "anuncios" ? html`<div>
+        ${!AD ? html`<p class="note"><span class="spin"></span> Buscando anúncios e criativos…</p>` : html`
+          ${AD.iss.length ? html`<div class="issues"><h3>${AD.iss.length} ${AD.iss.length === 1 ? "anúncio reprovado ou com problema" : "anúncios reprovados ou com problema"}</h3>
+            <ul>${AD.iss.map(i => html`<li key=${i.id}><b>${i.name}</b> <span class="tag r">${i.status === "DISAPPROVED" ? "reprovado" : "com problema"}</span>${accounts.length > 1 ? html` <span class="tag">${i.conta}</span>` : null}${i.motivo ? html`<div class="note">${i.motivo}</div>` : null}</li>`)}</ul></div>` : html`<p class="note okm">Nenhum anúncio reprovado ou com problema.</p>`}
+          ${AD.errs.length ? html`<p class="lerr">${AD.errs[0]}</p>` : null}
+          <div class="ph" style=${{ marginTop: 10 }}><h3>Anúncios com mais investimento</h3>
+            <${CsvBtn} onClick=${() => downloadCSV("anuncios-" + (cliente.nome || "cliente"), ["Anúncio","Campanha","Conta","Investimento","Impressões","Cliques","Resultados","CPL","Situação"], AD.ads.map(a => [a.name, a.campaign, a.conta, a.spend, a.impr, a.clicks, a.res, div(a.spend, a.res), a.status]))} /></div>
+          ${AD.ads.length ? html`<div class="adgrid">${AD.ads.slice(0, 24).map(a => html`<div class="adc" key=${a.id}>
+            ${a.thumb ? html`<img src=${a.thumb} alt="" loading="lazy" referrerpolicy="no-referrer" />` : html`<div class="noimg">sem prévia</div>`}
+            <div class="adb"><b title=${a.name}>${a.name}</b><div class="note" title=${a.campaign}>${a.campaign}</div>
+              <div class="adn"><span>${money(a.spend)}</span><span>${int(a.res)} result.</span><span>CPL ${money(div(a.spend, a.res))}</span></div></div></div>`)}</div>` : html`<p class="note">Nenhum anúncio com entrega no período.</p>`}`}
+      </div>` : null}
+
+      ${aba === "notas" ? html`<div style=${{ marginTop: 12 }}>
+        <div class="row"><textarea id="nova-nota" rows="3" placeholder="Ex.: cliente pediu pausa até dia 20 · trocar criativo sexta" value=${txt} onInput=${e => setTxt(e.target.value)} disabled=${!canWrite} aria-label="Nova anotação"></textarea></div>
+        <div class="row" style=${{ margin: "8px 0 14px" }}><button class="btn red" onClick=${addNota} disabled=${!canWrite || !txt.trim()}>Salvar anotação</button></div>
+        ${minhas.length ? html`<ul class="notas">${minhas.map(n => html`<li key=${n.id}><div>${n.texto}</div><div class="note">${n.autor || "—"} · ${n.em ? new Date(n.em).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : ""}
+          ${canDel(n) ? html` · <button class="lnk" onClick=${() => onWrite(db.doc("notas/" + n.id).delete())}>apagar</button>` : null}</div></li>`)}</ul>` : html`<p class="note">Nenhuma anotação ainda.</p>`}
+      </div>` : null}
+
+      ${aba === "recargas" ? html`<div style=${{ marginTop: 12 }}>
+        <div class="ufrm">
+          <label>Conta<select value=${rec.conta} onChange=${e => setRec({ ...rec, conta: e.target.value })}>${accounts.map(a => html`<option key=${a.id} value=${a.id}>${a.name}</option>`)}</select></label>
+          <label>Valor (R$)<input inputmode="decimal" placeholder="Ex.: 1.500" value=${rec.valor} onInput=${e => setRec({ ...rec, valor: e.target.value })} /></label>
+          <label>Data<input type="date" value=${rec.dia} max=${T} onInput=${e => setRec({ ...rec, dia: e.target.value })} /></label>
+          <button class="btn red" onClick=${addRec} disabled=${!canWrite || !(valorBR(rec.valor) > 0)}>Registrar recarga</button>
+        </div>
+        ${Object.keys(prevRec).length ? html`<div class="row" style=${{ margin: "12px 0" }}>${accounts.filter(a => prevRec[a.id]).map(a => html`<span class="pill" key=${a.id}>${accounts.length > 1 ? a.name + ": " : ""}recarrega a cada ${Math.round(prevRec[a.id].dias)} dias · próxima ≈ ${dLabel(prevRec[a.id].prox)}</span>`)}</div>` : null}
+        ${recs.length ? html`<div class="scroll"><table class="stack"><thead><tr><th>Data</th><th>Conta</th><th>Valor</th><th>Registrado por</th><th></th></tr></thead>
+          <tbody>${recs.map(r => html`<tr key=${r.id}><td>${dLabel(r.dia)}/${String(r.dia).slice(2, 4)}</td><td class="tl">${(accounts.find(a => a.id === r.contaId) || {}).name || r.contaId}</td><td>${money(r.valor)}</td><td class="tl">${r.autor || "—"}</td>
+            <td>${canDel(r) ? html`<button class="x" aria-label="Apagar recarga" onClick=${() => onWrite(db.doc("recargas/" + r.id).delete())}>×</button>` : null}</td></tr>`)}</tbody></table></div>
+          <p class="note">Total registrado: ${money(recs.reduce((s, r) => s + (num(r.valor) || 0), 0))}</p>` : html`<p class="note" style=${{ marginTop: 12 }}>Nenhuma recarga registrada.</p>`}
+      </div>` : null}
+
+      ${aba === "historico" ? html`<div style=${{ marginTop: 12 }}>
+        ${!histD.list ? html`<p class="note"><span class="spin"></span> Buscando o histórico da Meta…</p>` : html`
+          ${histD.errs.length ? html`<p class="lerr">${histD.errs[0]}</p>` : null}
+          <p class="sub">Alterações dos últimos 14 dias: quem mexeu, o quê e quando.</p>
+          ${histD.list.length ? html`<ul class="hist">${histD.list.slice(0, 120).map((h, i) => html`<li key=${i} class=${/budget|orçamento|status|pausad|ativad/i.test(h.tipo) ? "hl" : ""}>
+            <div class="note">${h.em ? new Date(h.em).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : ""} · ${h.quem || "Meta"}${accounts.length > 1 ? " · " + h.conta : ""}</div>
+            <div><b>${h.tipo}</b>${h.objeto ? " — " + h.objeto : ""}</div>${h.extra ? html`<div class="note">${h.extra}</div>` : null}</li>`)}</ul>` : html`<p class="note">Nenhuma alteração nos últimos 14 dias.</p>`}`}
+      </div>` : null}
+
+      ${aba === "metas" ? html`<div style=${{ marginTop: 12 }}>
+        <p class="sub">As metas aparecem no cartão do cliente na aba Hoje, entram nos alertas e no relatório do cliente.</p>
+        <div class="ufrm">
+          <label>CPL máximo (R$)<input inputmode="decimal" placeholder="Ex.: 25" value=${metas.cplMax} disabled=${!isAdmin} onInput=${e => setMetas({ ...metas, cplMax: e.target.value })} /></label>
+          <label>Leads por mês<input inputmode="numeric" placeholder="Ex.: 300" value=${metas.leadsMes} disabled=${!isAdmin} onInput=${e => setMetas({ ...metas, leadsMes: e.target.value })} /></label>
+          <label>Verba do mês (R$)<input inputmode="decimal" placeholder="Ex.: 6.000" value=${metas.verbaMes} disabled=${!isAdmin} onInput=${e => setMetas({ ...metas, verbaMes: e.target.value })} /></label>
+          ${isAdmin ? html`<button class="btn red" onClick=${saveMetas} disabled=${!canWrite}>Salvar metas</button>` : null}
+        </div>
+        ${!isAdmin ? html`<p class="note">Só administradores alteram as metas.</p>` : null}
+        ${msg ? html`<p class="note okm">${msg}</p>` : null}
+      </div>` : null}
+    </div>
+  </div>`;
+}
+
+/* ---------- Equipe: conferência do dia, contatos, alertas automáticos e acessos ---------- */
+function Equipe({ gestores, checks, T, db, canWrite, onWrite }) {
+  const [cfg, setCfg] = useState(null);
+  const [key, setKey] = useState("");
+  const [st, setSt] = useState({});
+  const [test, setTest] = useState({ whats: "", email: "" });
+  const [prev, setPrev] = useState(null);
+  const [log, setLog] = useState(null);
+  const dias = Array.from({ length: 7 }, (_, i) => addDays(T, -7 + i));
+  useEffect(() => { if (!STANDALONE) return;
+    STANDALONE.call("alertCfg", {}).then(d => { const c = d.cfg || {}; setCfg({ ...c, adminWhats: (c.adminWhats || []).join(", "), adminEmails: (c.adminEmails || []).join(", "), hora: c.hora || 8, _info: d }); }, e => setSt({ err: errText(e) }));
+    STANDALONE.call("accessLog", {}).then(setLog, () => setLog([])); }, []);
+  const save = async () => { setSt({ busy: true }); try { const d = await STANDALONE.call("alertCfgSet", { cfg, evoKey: key || null }); setKey(""); setCfg(c => ({ ...c, _info: d })); setSt({ ok: "Configuração salva." }); } catch (e) { setSt({ err: errText(e) }); } };
+  const act = async (a, p, f) => { setSt({ busy: true }); try { const d = await STANDALONE.call(a, p || {}); f(d); } catch (e) { setSt({ err: errText(e) }); } };
+  const upd = (g, campo, v) => { const val = v.trim(); if (!canWrite || val === (g[campo] || "")) return; onWrite(db.doc("gestores/" + g.id).update({ [campo]: val })); };
+  const info = cfg && cfg._info || {};
+  const ativos = info.gatilhos || [];
+  return html`<div class="cfg" style=${{ paddingTop: 22 }}>
+    <div class="panel"><h2>Conferência das contas</h2><p class="sub">Quem marcou "contas conferidas" na aba Hoje, nos últimos 7 dias.</p>
+      ${gestores.length ? html`<div class="scroll"><table class="stack"><thead><tr><th>Gestor</th><th>Hoje</th>${dias.map(d => html`<th key=${d}>${dLabel(d)}</th>`)}</tr></thead>
+        <tbody>${gestores.map(g => { const h = checks[g.id + "_" + T]; return html`<tr key=${g.id}><td class="tl">${g.nome}</td>
+          <td class=${h ? "good" : "bad"}>${h ? "✓ " + (h.em ? new Date(h.em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : "") : "pendente"}</td>
+          ${dias.map(d => html`<td key=${d} class=${checks[g.id + "_" + d] ? "good" : ""}>${checks[g.id + "_" + d] ? "✓" : "·"}</td>`)}</tr>`; })}</tbody></table></div>` : html`<p class="note">Cadastre os gestores na aba Clientes e contas.</p>`}
+    </div>
+
+    <div class="panel"><h2>Contatos para os alertas</h2><p class="sub">Cada gestor recebe no WhatsApp e no e-mail o resumo da manhã só com os clientes dele, e na hora quando uma conta zera ou para.</p>
+      ${gestores.length ? html`<div class="scroll"><table class="stack"><thead><tr><th class="tl">Gestor</th><th class="tl">WhatsApp (com DDD)</th><th class="tl">E-mail</th></tr></thead>
+        <tbody>${gestores.map(g => html`<tr key=${g.id}><td class="tl">${g.nome}</td>
+          <td class="tl"><input class="inl" inputmode="tel" placeholder="11 99999-9999" defaultValue=${g.whatsapp || ""} disabled=${!canWrite} aria-label=${"WhatsApp de " + g.nome} onBlur=${e => upd(g, "whatsapp", e.target.value)} /></td>
+          <td class="tl"><input class="inl" type="email" placeholder="nome@empresa.com" defaultValue=${g.email || ""} disabled=${!canWrite} aria-label=${"E-mail de " + g.nome} onBlur=${e => upd(g, "email", e.target.value)} /></td></tr>`)}</tbody></table></div>` : null}
+    </div>
+
+    ${!STANDALONE ? html`<div class="panel empty"><h3>Alertas automáticos e registro de acessos</h3><p>Configure no site da equipe (com login), onde fica o servidor que envia os alertas.</p></div>` : html`
+    <div class="panel"><h2>Alertas automáticos</h2><p class="sub">WhatsApp pela sua Evolution API e e-mail pelo Gmail do Apps Script. Resumo da manhã no horário escolhido e aviso na hora (8h às 21h) quando uma conta zera, fica com pagamento pendente ou para de rodar. O chefe geral também recebe o aviso de token da Meta vencendo.</p>
+      ${!cfg ? html`<p class="note">${st.err || html`<span class="spin"></span> Carregando…`}</p>` : html`
+      <h3>Evolution API</h3>
+      <div class="ufrm">
+        <label>Endereço do servidor<input placeholder="https://evolution.seudominio.com" value=${cfg.evoUrl || ""} onInput=${e => setCfg({ ...cfg, evoUrl: e.target.value })} /></label>
+        <label>Nome da instância<input placeholder="Ex.: mk6" value=${cfg.evoInstance || ""} onInput=${e => setCfg({ ...cfg, evoInstance: e.target.value })} /></label>
+        <label>Chave da API (apikey)<input type="password" autocomplete="off" placeholder=${info.temChave ? "•••••• já salva (digite para trocar)" : "cole a apikey"} value=${key} onInput=${e => setKey(e.target.value)} /></label>
+      </div>
+      <h3>Quem mais recebe</h3>
+      <div class="ufrm">
+        <label>WhatsApp da administração<input placeholder="11 99999-9999, ou ID do grupo" value=${cfg.adminWhats} onInput=${e => setCfg({ ...cfg, adminWhats: e.target.value })} /></label>
+        <label>E-mails da administração<input placeholder="voce@mk6.com.br, outro@mk6.com.br" value=${cfg.adminEmails} onInput=${e => setCfg({ ...cfg, adminEmails: e.target.value })} /></label>
+        <label>Horário do resumo<select value=${String(cfg.hora)} onChange=${e => setCfg({ ...cfg, hora: Number(e.target.value) })}>${[6, 7, 8, 9, 10].map(h => html`<option key=${h} value=${String(h)}>${h}h</option>`)}</select></label>
+      </div>
+      <div class="row" style=${{ margin: "10px 0" }}>
+        ${[["diario", "Resumo da manhã"], ["horario", "Aviso na hora"], ["whats", "Enviar no WhatsApp"], ["email", "Enviar por e-mail"]].map(([k, l]) => html`<label class="chkbox" key=${k}><input type="checkbox" checked=${cfg[k] !== false} onChange=${e => setCfg({ ...cfg, [k]: e.target.checked })} /> ${l}</label>`)}
+      </div>
+      <div class="row"><button class="btn red" onClick=${save} disabled=${st.busy}>Salvar configuração</button>
+        <button class="btn" onClick=${() => act("alertInstall", {}, d => { setCfg(c => ({ ...c, _info: { ...info, gatilhos: d } })); setSt({ ok: "Horários ativados." }); })} disabled=${st.busy}>Ativar os horários</button>
+        <span class="note">${ativos.length ? "Ativos: " + [...new Set(ativos)].map(x => x === "alertaDiario" ? "resumo da manhã" : x === "alertaHora" ? "aviso na hora" : x).join(" e ") : info.gatilhos === null ? "Rode instalarAlertas uma vez no Apps Script para liberar as permissões." : "Horários ainda não ativados."}</span></div>
+      <h3>Testar e conferir</h3>
+      <div class="ufrm">
+        <label>WhatsApp de teste<input inputmode="tel" placeholder="11 99999-9999" value=${test.whats} onInput=${e => setTest({ ...test, whats: e.target.value })} /></label>
+        <label>E-mail de teste<input type="email" placeholder="voce@mk6.com.br" value=${test.email} onInput=${e => setTest({ ...test, email: e.target.value })} /></label>
+        <button class="btn" disabled=${st.busy || !(test.whats || test.email)} onClick=${() => act("alertTest", test, d => setSt({ ok: [d.whats && "WhatsApp: " + d.whats, d.email && "E-mail: " + d.email].filter(Boolean).join(" · ") }))}>Enviar teste</button>
+      </div>
+      <div class="row" style=${{ marginTop: 10 }}>
+        <button class="btn" disabled=${st.busy} onClick=${() => act("alertPreview", {}, d => { setPrev(d); setSt({}); })}>Ver prévia das mensagens</button>
+        <button class="btn" disabled=${st.busy} onClick=${() => act("alertRun", {}, d => setSt({ ok: d.length ? d.map(x => x.tipo + " → " + x.para + ": " + (x.ok ? "enviado" : x.erro)).join(" · ") : "Nada enviado: cadastre o WhatsApp ou o e-mail dos gestores." }))}>Enviar resumo agora</button>
+      </div>
+      ${st.busy ? html`<p class="note"><span class="spin"></span> Aguarde…</p>` : st.err ? html`<p class="lerr">${st.err}</p>` : st.ok ? html`<p class="note okm">${st.ok}</p>` : null}
+      ${prev ? html`<div class="prevs">${prev.gestores.map((g, i) => html`<div key=${i}><div class="l">${g.gestor}${g.whats ? " · " + g.whats : " · sem WhatsApp"}${g.email ? " · " + g.email : ""}</div><pre>${g.texto}</pre></div>`)}
+        <div><div class="l">Administração</div><pre>${prev.admin}</pre></div></div>` : null}`}
+    </div>
+
+    <div class="panel"><h2>Registro de acessos</h2><p class="sub">Últimas entradas no painel (inclui senhas erradas).</p>
+      ${!log ? html`<p class="note"><span class="spin"></span> Carregando…</p>` : log.length ? html`<div class="scroll" style=${{ maxHeight: 420 }}><table class="stack"><thead><tr><th>Quando</th><th>Usuário</th><th>Nome</th><th>Resultado</th></tr></thead>
+        <tbody>${log.slice(0, 200).map((x, i) => html`<tr key=${i}><td class="tl">${new Date(x.t).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</td><td class="tl">${x.l}</td><td class="tl">${x.n || "—"}</td><td class=${x.ok ? "good" : "bad"}>${x.ok ? "entrou" : "senha errada"}</td></tr>`)}</tbody></table></div>` : html`<p class="note">Nenhum acesso registrado ainda.</p>`}
+    </div>`}
   </div>`;
 }
 
@@ -685,7 +1060,7 @@ function App({ boot }) {
   const [db, setDb] = useState(undefined);
   const gUser = isGestorUser() ? STANDALONE.user : null;
   const canAdmin = !STANDALONE || !gUser;
-  const tabKeys = gUser ? ["hoje","relatorio"] : STANDALONE ? ["hoje","relatorio","config","usuarios"] : ["hoje","relatorio","config"];
+  const tabKeys = gUser ? ["hoje","relatorio"] : STANDALONE ? ["hoje","relatorio","config","equipe","usuarios"] : ["hoje","relatorio","config","equipe"];
   const [tab, setTab] = useState(tabKeys.includes(boot.tab) ? boot.tab : "hoje");
   const [preset, setPreset] = useState(PRESETS.some(p => p[0] === boot.preset) ? boot.preset : "last_7d");
   const [gestorSel, setGestorSelS] = useState(gUser ? String(gUser.gestorId || "") : hashGestor() || (typeof boot.gestorSel === "string" ? boot.gestorSel : ""));
@@ -706,6 +1081,11 @@ function App({ boot }) {
   const [readOnly, setReadOnly] = useState(false);
   const [wErr, setWErr] = useState(null);
   const [T, setT] = useState(todayISO());
+  const [notas, setNotas] = useState([]);
+  const [recargas, setRecargas] = useState([]);
+  const [checks, setChecks] = useState({});
+  const [detailId, setDetailId] = useState(null);
+  const [printData, setPrintData] = useState(null);
 
   const setGestorSel = id => { setGestorSelS(id); try { history.replaceState(null, "", id ? "#gestor-" + id : location.pathname + location.search); } catch (e) {} };
   useEffect(() => { const f = () => { const g = hashGestor(); if (g && !isGestorUser()) { setGestorSelS(g); setTab("hoje"); } }; addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []);
@@ -731,7 +1111,10 @@ function App({ boot }) {
     const subs = [
       db.collection("gestores").onSnapshot(s => { setGestores(s.docs.map(d => ({ id: d.id, ...(d.data() || {}) })).sort((a, b) => String(a.nome || "").localeCompare(String(b.nome || ""), "pt-BR"))); confirmed(s); }, onErr),
       db.collection("clientes").onSnapshot(s => { setClientes(s.docs.map(d => ({ id: d.id, ...(d.data() || {}) }))); confirmed(s); }, onErr),
-      db.collection("contas").onSnapshot(s => { const m = {}; for (const d of s.docs) m[d.id] = d.data() || {}; setContas(m); }, () => {})
+      db.collection("contas").onSnapshot(s => { const m = {}; for (const d of s.docs) m[d.id] = d.data() || {}; setContas(m); }, () => {}),
+      db.collection("notas").onSnapshot(s => setNotas(s.docs.map(d => ({ id: d.id, ...(d.data() || {}) }))), () => {}),
+      db.collection("recargas").onSnapshot(s => setRecargas(s.docs.map(d => ({ id: d.id, ...(d.data() || {}) }))), () => {}),
+      db.collection("checks").onSnapshot(s => { const m = {}; for (const d of s.docs) m[d.id] = d.data() || {}; setChecks(m); }, () => {})
     ];
     return () => { clearTimeout(timer); subs.forEach(u => u()); };
   }, [db]);
@@ -768,7 +1151,8 @@ function App({ boot }) {
   const repClientes = useMemo(() => clientes.filter(c => !repGestor || c.gestorId === repGestor).sort((a, b) => String(a.nome || "").localeCompare(String(b.nome || ""), "pt-BR")), [clientes, repGestor]);
   const repIds = useMemo(() => repGestor || clienteSel ? idsDoGestor(repGestor, clienteSel) : accounts.filter(a => a.usable).map(a => a.id), [repGestor, clienteSel, idsDoGestor, accounts]);
   const hojeIds = useMemo(() => gestorSel ? idsDoGestor(gestorSel, "") : [], [gestorSel, idsDoGestor]);
-  const hojeKey = "hoje:" + T, hojeRange = useMemo(() => ({ since: addDays(T, -7), until: T }), [T]);
+  const hojeKey = "hoje:" + T, hojeRange = useMemo(() => ({ since: monthStart(T) < addDays(T, -7) ? monthStart(T) : addDays(T, -7), until: T }), [T]);
+  const prevKey = "prev:" + preset + ":" + T, prevR = useMemo(() => prevRange(preset, T), [preset, T]);
   const saldoNeeds = useMemo(() => hojeIds.map(id => { const s = contas[id] && contas[id].saldo; return s && /^\d{4}-\d{2}-\d{2}$/.test(String(s.dia || "")) && s.dia < addDays(T, -7) ? { id, dia: s.dia } : null; }).filter(Boolean), [hojeIds, contas, T]);
 
   const storeRef = useRef(store); storeRef.current = store;
@@ -800,9 +1184,9 @@ function App({ boot }) {
       ...hojeIds.map(id => ({ id, key: hojeKey, range: hojeRange })),
       ...saldoNeeds.map(n => ({ id: n.id, key: "saldo:" + n.dia + ":" + T, range: { since: n.dia, until: T }, saldo: true }))
     ];
-    if (tab === "relatorio") return repIds.map(id => ({ id, key: preset, range: preset }));
+    if (tab === "relatorio") return [...repIds.map(id => ({ id, key: preset, range: preset })), ...(prevR ? repIds.map(id => ({ id, key: prevKey, range: prevR })) : [])];
     return [];
-  }, [tab, hojeIds, hojeKey, hojeRange, saldoNeeds, repIds, preset, T]);
+  }, [tab, hojeIds, hojeKey, hojeRange, saldoNeeds, repIds, preset, T, prevKey, prevR]);
   const jobsKey = JSON.stringify(jobsFor().map(j => j.key + j.id));
   useEffect(() => { if (mcp && accSt.st === "ok") loadData(jobsFor(), false); }, [mcp, accSt.st, jobsKey]); // eslint-disable-line
 
@@ -813,14 +1197,17 @@ function App({ boot }) {
   const saldoBucket = useMemo(() => { const o = {}; for (const n of saldoNeeds) { const e = (store["saldo:" + n.dia + ":" + T] || {})[n.id]; if (e) o[n.id] = e; } return o; }, [saldoNeeds, store, T]);
   const repGNome = (gestores.find(g => g.id === repGestor) || {}).nome || "";
   const cliNome = (clientes.find(c => c.id === clienteSel) || {}).nome || "";
+  const onCheck = gid => onWrite(db.doc("checks/" + gid + "_" + T).set({ gestorId: gid, dia: T, em: Date.now(), autor: STANDALONE && STANDALONE.user ? STANDALONE.user.nome || STANDALONE.user.login : "" }));
+  const detailCli = detailId && clientes.find(c => c.id === detailId);
 
   let body;
   if (mcp === undefined) body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3><span class="spin"></span> Conectando à Meta…</h3></div>`;
   else if (mcp === null) body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3>Conector da Meta indisponível aqui</h3><p>Os dados ao vivo só aparecem com o painel aberto no claude.ai, com o conector ${SERVER} conectado à sua conta.</p><a class="btn red" style=${{ textDecoration: "none", marginTop: 10 }} href="https://claude.ai/artifact/VBY4LAMCHqj5TT2DmXoDVD">Abrir no claude.ai</a></div>`;
   else if (accSt.st === "error") body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3>Não foi possível listar as contas da Meta</h3><p>${errText(accSt.err)}</p><button class="btn red" onClick=${() => loadAccounts(true)}>${accSt.err && accSt.err.code === "approval_required" ? "Permitir acesso à Meta" : "Tentar de novo"}</button></div>`;
   else if (accSt.st !== "ok") body = html`<div class="panel empty" style=${{ marginTop: 22 }}><h3><span class="spin"></span> Listando as contas de anúncio…</h3>${STANDALONE ? null : html`<p>Na primeira vez o Claude pede sua permissão para ler o Meta Ads.</p>`}</div>`;
-  else if (tab === "config") body = html`<${Config} db=${db} dbSt=${dbSt} accounts=${accounts} gestores=${gestores} clientes=${clientes} contas=${contas} clienteDe=${clienteDe} bmList=${bmList} readOnly=${readOnly} onWrite=${onWrite} ui=${ui} setUi=${setUi} />`;
-  else if (tab === "hoje") body = html`<${Today} ctx=${{ gestores, gestorSel, setGestorSel, clientes, accounts, clienteDe, todayBucket: store[hojeKey] || {}, saldoBucket, contas, T, prog, onSaveSaldo, canWrite, goConfig: () => setTab("config"), lastAt, lockGestor: !!gUser }} />`;
+  else if (tab === "config") body = html`<${Config} db=${db} dbSt=${dbSt} accounts=${accounts} gestores=${gestores} clientes=${clientes} contas=${contas} clienteDe=${clienteDe} bmList=${bmList} readOnly=${readOnly} onWrite=${onWrite} ui=${ui} setUi=${setUi} openDetail=${setDetailId} />`;
+  else if (tab === "hoje") body = html`<${Today} ctx=${{ gestores, gestorSel, setGestorSel, clientes, accounts, clienteDe, todayBucket: store[hojeKey] || {}, saldoBucket, contas, T, prog, onSaveSaldo, canWrite, goConfig: () => setTab("config"), lastAt, lockGestor: !!gUser, notas, checks, onCheck, openDetail: setDetailId }} />`;
+  else if (tab === "equipe" && canAdmin) body = html`<${Equipe} gestores=${gestores} checks=${checks} T=${T} db=${db} canWrite=${canWrite} onWrite=${onWrite} />`;
   else if (tab === "usuarios" && STANDALONE && canAdmin) body = html`<${Users} gestores=${gestores} />`;
   else body = html`<div>
       <div class="fil">
@@ -829,11 +1216,13 @@ function App({ boot }) {
           <option value="">Todos os gestores</option>${gestores.map(g => html`<option key=${g.id} value=${g.id}>${g.nome}</option>`)}</select></label>`}
         <label>Cliente<select id="sel-cliente" value=${clienteSel} onChange=${e => setClienteSel(e.target.value)}>
           <option value="">Todos os clientes</option>${repClientes.map(c => html`<option key=${c.id} value=${c.id}>${c.nome}</option>`)}</select></label>
+        ${clienteSel ? html`<button class="btn" onClick=${() => setDetailId(clienteSel)}>Detalhes, PDF e link do cliente</button>` : null}
       </div>
-      <${Dashboard} ids=${repIds} bucket=${store[preset] || {}} accMap=${accMap} prog=${prog} preset=${preset} clienteNome=${clienteNome} scopeLabel=${cliNome || repGNome || "Todas as contas"} onRefresh=${refresh} loading=${busy} />
+      <${Dashboard} ids=${repIds} bucket=${store[preset] || {}} prevBucket=${prevR ? store[prevKey] : null} accMap=${accMap} prog=${prog} preset=${preset} clienteNome=${clienteNome} scopeLabel=${cliNome || repGNome || "Todas as contas"} onRefresh=${refresh} loading=${busy}
+        extra=${canAdmin && !repGestor && !clienteSel ? html`<${GestorRank} ids=${repIds} bucket=${store[preset] || {}} prevBucket=${prevR ? store[prevKey] : null} accMap=${accMap} clientes=${clientes} clienteDe=${clienteDe} gestores=${gestores} />` : null} />
     </div>`;
 
-  const tabNames = { hoje: "Hoje", relatorio: "Relatório", config: "Clientes e contas", usuarios: "Usuários" };
+  const tabNames = { hoje: "Hoje", relatorio: "Relatório", config: "Clientes e contas", equipe: "Equipe", usuarios: "Usuários" };
   const tabs = tabKeys.map(k => [k, tabNames[k]]);
   return html`<div>
     <header><div class="wrap">
@@ -850,11 +1239,14 @@ function App({ boot }) {
       <div class="tabs" role="tablist">${tabs.map(([k, l]) => html`<button key=${k} class="tab" role="tab" aria-selected=${tab === k} onClick=${() => setTab(k)}>${l}</button>`)}</div>
     </div></header>
     <main class="wrap">
-      ${STANDALONE && TOKEN_EXP > 0 && accSt.st === "ok" && (TOKEN_EXP * 1000 - Date.now()) < 10 * 864e5 ? html`<div class="bar-st"><span class="pill err">${TOKEN_EXP * 1000 < Date.now() ? "O token da Meta venceu. Gere um novo e atualize o META_TOKEN no Apps Script." : "O token da Meta vence em " + Math.max(1, Math.ceil((TOKEN_EXP * 1000 - Date.now()) / 864e5)) + " dias (" + new Date(TOKEN_EXP * 1000).toLocaleDateString("pt-BR") + "). Gere um novo e atualize o META_TOKEN no Apps Script."}</span></div>` : null}
+      ${STANDALONE && canAdmin && TOKEN_EXP > 0 && accSt.st === "ok" && (TOKEN_EXP * 1000 - Date.now()) < 10 * 864e5 ? html`<div class="bar-st"><span class="pill err">${TOKEN_EXP * 1000 < Date.now() ? "O token da Meta venceu. Gere um novo e atualize o META_TOKEN no Apps Script." : "O token da Meta vence em " + Math.max(1, Math.ceil((TOKEN_EXP * 1000 - Date.now()) / 864e5)) + " dias (" + new Date(TOKEN_EXP * 1000).toLocaleDateString("pt-BR") + "). Gere um novo e atualize o META_TOKEN no Apps Script."}</span></div>` : null}
       ${wErr ? html`<div class="bar-st"><span class="pill err">Não foi possível salvar: ${String(wErr.message || wErr.code || "erro")}</span></div>` : null}
       ${body}
     </main>
     ${pwOpen ? html`<${PassDialog} onClose=${() => setPwOpen(false)} />` : null}
+    ${detailCli ? html`<${ClientDetail} key=${detailCli.id} cliente=${detailCli} onClose=${() => setDetailId(null)}
+      ctx=${{ mcp, db, accounts: accounts.filter(a => a.status !== "CLOSED" && clienteDe(a) === detailCli.id), notas, recargas, contas, canWrite, isAdmin: canAdmin, onWrite, onPrint: setPrintData, T }} />` : null}
+    ${printData ? html`<${PrintLayer} data=${printData} onDone=${() => setPrintData(null)} />` : null}
     <footer class="wrap">${STANDALONE ? "Dados ao vivo da API da Meta pelo servidor do painel." : "Dados ao vivo do Meta Ads pelo conector " + SERVER + ", com o seu acesso."} ${lastAt ? "Última busca às " + lastAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) + ". " : ""}Leads são os resultados de cada campanha (formulários, conversas e outros). Contas em outra moeda ficam fora dos totais em R$.</footer>
   </div>`;
 }
@@ -865,7 +1257,11 @@ const start = data => root.render(html`<${App} boot=${data && typeof data === "o
 const apiUrl = String((window.MK6_CONFIG && window.MK6_CONFIG.apiUrl) || "").trim();
 (async () => {
 for (let i = 0; i < 15 && !window.claude; i++) await sleep(100);
-if (window.claude || !/^https:\/\//.test(apiUrl)) {
+const repToken = new URLSearchParams(location.search).get("r");
+if (repToken && !window.claude && /^https:\/\//.test(apiUrl)) {
+  document.title = "Relatório de resultados · MK6";
+  root.render(html`<div><header class="noprint"><div class="wrap top"><div class="brand"><img src="logo-mk6.png" alt="MK6" width="94" height="32" /><small>Relatório de resultados</small></div></div></header><main class="wrap"><${PublicReport} apiUrl=${apiUrl} r=${repToken} /></main></div>`);
+} else if (window.claude || !/^https:\/\//.test(apiUrl)) {
   try {
     const h = window.claude && window.claude.hot;
     if (h && h.ready) h.ready(start); else start(h && h.data || {});
