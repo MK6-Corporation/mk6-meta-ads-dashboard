@@ -6,7 +6,8 @@
  * busca os dados na API da Meta e guarda o cadastro de gestores, clientes e contas.
  *
  * Propriedades do script (Configurações do projeto → Propriedades do script):
- *   META_TOKEN    token de acesso da Meta com a permissão ads_read (obrigatório)
+ *   META_TOKEN    token de acesso da Meta com a permissão ads_read (obrigatório).
+ *                 Pode ser o token do seu perfil (vê todas as contas que você vê) ou de um usuário do sistema.
  *   APP_USER      usuário do painel (obrigatório)
  *   APP_PASS      senha do painel (obrigatório)
  *   GRAPH_VERSION versão da API, padrão v23.0 (opcional)
@@ -169,9 +170,27 @@ function accounts_(fresh) {
           saldo_meta: saldo
         };
       }),
-      next_cursor: null
+      next_cursor: null,
+      token_expires_at: tokenExpiry_()
     };
   });
+}
+
+/** Data de validade do token (em segundos desde 1970), ou 0 se ele não vence. */
+function tokenExpiry_() {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('token_exp');
+  if (hit != null) return Number(hit) || 0;
+  let exp = null;
+  try {
+    const token = PROPS.getProperty('META_TOKEN');
+    const v = PROPS.getProperty('GRAPH_VERSION') || 'v23.0';
+    const r = UrlFetchApp.fetch('https://graph.facebook.com/' + v + '/debug_token?input_token=' + encodeURIComponent(token) + '&access_token=' + encodeURIComponent(token), { muteHttpExceptions: true });
+    const d = (JSON.parse(r.getContentText() || '{}').data) || {};
+    if (d.expires_at != null) exp = Number(d.expires_at) || 0;
+  } catch (x) {}
+  if (exp != null) cache.put('token_exp', String(exp), 3600);
+  return exp;
 }
 
 const LEAD_TYPES = ['lead', 'onsite_conversion.lead_grouped', 'offsite_conversion.fb_pixel_lead'];
@@ -218,4 +237,6 @@ function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).se
 function testarToken() {
   const r = accounts_(true);
   Logger.log(r.ad_accounts.length + ' contas encontradas. Primeira: ' + (r.ad_accounts[0] ? r.ad_accounts[0].ad_account_name : '—'));
+  const exp = r.token_expires_at;
+  Logger.log(exp ? 'O token vence em ' + new Date(exp * 1000).toLocaleString('pt-BR') : exp === 0 ? 'O token não vence.' : 'Não consegui ler a validade do token.');
 }

@@ -14,11 +14,17 @@ Painel diário de tráfego pago da MK6 para os gestores:
 
 ## Configurar o servidor (uma vez)
 
-### 1. Token da Meta
-No Gerenciador de Negócios da MK6: **Configurações do negócio → Usuários → Usuários do sistema**.
-- Crie um usuário do sistema (tipo Administrador) e, em **Atribuir ativos**, dê a ele acesso de visualização a todas as contas de anúncio que o painel deve mostrar.
-- Clique em **Gerar novo token**, escolha o app da MK6, marque as permissões `ads_read` e `business_management` e escolha validade **Nunca**.
-- Copie o token. Ele não vai para o GitHub nem para o chat.
+### 1. Token da Meta (do seu perfil)
+As contas estão no seu perfil do Facebook, então o token é o do seu perfil: com ele a Meta devolve todas as contas que você vê no Gerenciador de Anúncios.
+
+1. Abra o [Explorador da API do Graph](https://developers.facebook.com/tools/explorer/). Em **Meta App**, escolha um app seu (se não tiver, crie um em [developers.facebook.com/apps](https://developers.facebook.com/apps), tipo **Empresa**).
+2. Em **Permissões**, adicione `ads_read` e `business_management` e clique em **Generate Access Token**. Entre com o seu perfil e autorize **todas** as contas e empresas.
+3. Clique no **ⓘ** ao lado do token → **Abrir na Ferramenta de Token de Acesso** → **Estender token de acesso** (botão no fim da página). Copie o token novo, que vale cerca de **60 dias**.
+4. Esse token não vai para o GitHub nem para o chat; ele só entra no Apps Script (passo 2).
+
+**Validade:** o painel mostra um aviso vermelho 10 dias antes de o token vencer. Para renovar, repita os passos 1 a 3 e troque o `META_TOKEN` no Apps Script, sem mexer em mais nada.
+
+> Alternativa sem vencimento: um **usuário do sistema** no Gerenciador de Negócios, com token "Nunca expira". Mas ele só enxerga as contas atribuídas a ele dentro de uma BM, não as que estão só no seu perfil.
 
 ### 2. Servidor no Apps Script
 1. Em [script.google.com](https://script.google.com), crie um projeto **MK6 Meta Ads API**.

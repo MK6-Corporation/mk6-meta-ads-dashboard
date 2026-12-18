@@ -71,6 +71,7 @@ async function callAds(mcp, tool, input, fresh) {
   return payloads(res);
 }
 
+let TOKEN_EXP = null; // validade do token da Meta no modo independente (segundos), quando o servidor informa
 async function fetchAccounts(mcp, fresh) {
   const all = new Map(); let cursor = null;
   for (let i = 0; i < 20; i++) {
@@ -91,6 +92,7 @@ async function fetchAccounts(mcp, fresh) {
         });
       }
       if (p && p.next_cursor) next = String(p.next_cursor);
+      if (p && p.token_expires_at != null && isFinite(Number(p.token_expires_at))) TOKEN_EXP = Number(p.token_expires_at);
     }
     if (!next || next === cursor) break; cursor = next;
   }
@@ -748,6 +750,7 @@ function App({ boot }) {
       <div class="tabs" role="tablist">${tabs.map(([k, l]) => html`<button key=${k} class="tab" role="tab" aria-selected=${tab === k} onClick=${() => setTab(k)}>${l}</button>`)}</div>
     </div></header>
     <main class="wrap">
+      ${STANDALONE && TOKEN_EXP > 0 && accSt.st === "ok" && (TOKEN_EXP * 1000 - Date.now()) < 10 * 864e5 ? html`<div class="bar-st"><span class="pill err">${TOKEN_EXP * 1000 < Date.now() ? "O token da Meta venceu. Gere um novo e atualize o META_TOKEN no Apps Script." : "O token da Meta vence em " + Math.max(1, Math.ceil((TOKEN_EXP * 1000 - Date.now()) / 864e5)) + " dias (" + new Date(TOKEN_EXP * 1000).toLocaleDateString("pt-BR") + "). Gere um novo e atualize o META_TOKEN no Apps Script."}</span></div>` : null}
       ${wErr ? html`<div class="bar-st"><span class="pill err">Não foi possível salvar: ${String(wErr.message || wErr.code || "erro")}</span></div>` : null}
       ${body}
     </main>
